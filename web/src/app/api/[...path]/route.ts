@@ -13,11 +13,13 @@ import { daemonUrl } from "@/lib/daemon";
 const FORWARD_REQUEST_HEADERS = [
   "accept",
   "accept-language",
+  // Cloudflare Access JWT; verified by the daemon when CF_ACCESS_AUD is set.
+  "cf-access-jwt-assertion",
   "content-type",
   "cookie",
   "origin",
+  "sec-fetch-site",
   "user-agent",
-  "x-csrf-token",
 ];
 
 const FORWARD_RESPONSE_HEADERS = [

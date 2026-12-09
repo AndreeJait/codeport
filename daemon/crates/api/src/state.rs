@@ -1,0 +1,142 @@
+//! Shared application state.
+
+use crate::{
+    config::{AccessMode, Config},
+    error::{ApiError, ApiResult},
+};
+use codeport_auth::{cf_access::CfAccess, secretbox::SecretBox};
+use codeport_store::{NewAudit, Store, User, settings};
+use governor::{DefaultKeyedRateLimiter, Quota, RateLimiter, clock::Clock};
+use std::{num::NonZeroU32, sync::Arc};
+
+/// Rate limits per client IP.
+#[derive(Debug, Clone, Copy)]
+pub struct LimitConfig {
+    /// Login and 2FA attempts per minute.
+    pub auth_per_minute: u32,
+    /// All other API requests per minute.
+    pub api_per_minute: u32,
+}
+
+impl Default for LimitConfig {
+    fn default() -> Self {
+        Self {
+            auth_per_minute: 10,
+            api_per_minute: 600,
+        }
+    }
+}
+
+pub struct Limits {
+    auth: DefaultKeyedRateLimiter<String>,
+    api: DefaultKeyedRateLimiter<String>,
+}
+
+impl std::fmt::Debug for Limits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Limits(..)")
+    }
+}
+
+fn quota(per_minute: u32) -> Quota {
+    Quota::per_minute(NonZeroU32::new(per_minute.max(1)).unwrap_or(NonZeroU32::MIN))
+}
+
+fn check(limiter: &DefaultKeyedRateLimiter<String>, ip: Option<&str>) -> ApiResult<()> {
+    let key = ip.unwrap_or("unknown").to_owned();
+    limiter.check_key(&key).map_err(|not_until| {
+        let wait = not_until.wait_time_from(governor::clock::DefaultClock::default().now());
+        ApiError::too_many(
+            "rate_limited",
+            i64::try_from(wait.as_secs()).unwrap_or(60) + 1,
+        )
+    })
+}
+
+impl Limits {
+    pub fn new(c: LimitConfig) -> Self {
+        Self {
+            auth: RateLimiter::keyed(quota(c.auth_per_minute)),
+            api: RateLimiter::keyed(quota(c.api_per_minute)),
+        }
+    }
+    pub fn check_auth(&self, ip: Option<&str>) -> ApiResult<()> {
+        check(&self.auth, ip)
+    }
+    pub fn check_api(&self, ip: Option<&str>) -> ApiResult<()> {
+        check(&self.api, ip)
+    }
+    /// Forget idle keys (housekeeping).
+    pub fn shrink(&self) {
+        self.auth.retain_recent();
+        self.api.retain_recent();
+        self.auth.shrink_to_fit();
+        self.api.shrink_to_fit();
+    }
+}
+
+/// Shared state for all handlers. Cheap to clone.
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub config: Arc<Config>,
+    pub secrets: SecretBox,
+    pub limits: Arc<Limits>,
+    pub cf_access: Option<Arc<CfAccess>>,
+}
+
+impl AppState {
+    pub fn new(store: Store, config: Config, secrets: SecretBox, limits: LimitConfig) -> Self {
+        let cf_access = config
+            .cf_access
+            .as_ref()
+            .map(|c| Arc::new(CfAccess::new(&c.team_domain, &c.aud)));
+        Self {
+            store,
+            config: Arc::new(config),
+            secrets,
+            limits: Arc::new(Limits::new(limits)),
+            cf_access,
+        }
+    }
+
+    /// Record an audit event. Failures are logged, never surfaced: the action
+    /// itself already happened.
+    pub async fn audit(
+        &self,
+        user_id: Option<i64>,
+        ip: Option<&str>,
+        action: &str,
+        target: Option<&str>,
+        payload: Option<serde_json::Value>,
+    ) {
+        let entry = NewAudit {
+            user_id,
+            ip,
+            action,
+            target,
+            payload,
+        };
+        if let Err(e) = self.store.audit(&entry).await {
+            tracing::error!(error = %e, action, "could not write audit log");
+        }
+        tracing::info!(target: "audit", action, user_id, ip, target, "audit");
+    }
+
+    /// Whether this user must have 2FA (DESIGN §3.3/§3.4, decision D17):
+    /// everyone in `public` mode; admins in `private` mode; otherwise when the
+    /// global setting or one of the user's workspaces requires it.
+    pub async fn two_factor_required(&self, user: &User) -> ApiResult<bool> {
+        Ok(match self.config.access_mode {
+            AccessMode::Public => true,
+            AccessMode::Private if user.is_admin => true,
+            _ => {
+                self.store
+                    .setting::<bool>(settings::REQUIRE_2FA)
+                    .await?
+                    .unwrap_or(false)
+                    || self.store.workspace_requires_2fa(user.id).await?
+            }
+        })
+    }
+}

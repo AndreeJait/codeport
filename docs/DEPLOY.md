@@ -26,6 +26,11 @@ Copy `.env.example` to `.env` (or put the same keys in Komodo's *Environment*):
 | `CLOUDFLARE_TUNNEL_TOKEN` | (secret) | From Cloudflare Zero Trust |
 | `CODEPORT_IMAGE_PREFIX` / `CODEPORT_TAG` | `codeport` / `latest` | Local images, or `ghcr.io/<owner>/codeport` |
 | `CLAUDE_VERSION`, `APT_EXTRA` | `2.1.340`, `postgresql-client` | Daemon build args |
+| `TRUST_PROXY` | `cloudflare` | Header with the real client IP (rate limits, audit). Default `cloudflare` in public mode, otherwise `none` (the web container's address is used) |
+| `CODEPORT_ADMIN_USERNAME` / `CODEPORT_ADMIN_PASSWORD` | `admin` / (secret) | First admin, created only when there are no users. Without a password, a temporary one is printed once in the daemon log |
+| `CODEPORT_SESSION_IDLE_MINUTES` / `CODEPORT_SESSION_MAX_DAYS` | `720` / `14` | Sign-in idle timeout and absolute lifetime |
+| `CODEPORT_SECRET_KEY` | (secret) | Encrypts 2FA secrets in the database. Default: generated into `$CODEPORT_HOME/data/secret.key` |
+| `CF_ACCESS_TEAM_DOMAIN` / `CF_ACCESS_AUD` | `myteam.cloudflareaccess.com` / AUD tag | Optional: the daemon also verifies the Cloudflare Access JWT |
 
 ## 3. Plain docker compose
 ```sh
@@ -34,6 +39,23 @@ docker compose up -d --build
 docker compose ps        # daemon and web should be "healthy"
 ```
 Open `http://127.0.0.1:3000` (or your bind/port).
+
+### First sign-in
+On first start the daemon creates an admin account:
+- With `CODEPORT_ADMIN_USERNAME`/`CODEPORT_ADMIN_PASSWORD` set, from those values. Remove the password from the environment afterwards.
+- Otherwise `admin` with a **temporary password printed once** in the log: `docker compose logs daemon | grep "first admin"`. You must change it at first sign-in.
+
+Then, in the web UI: **Admin → Folders** to allow a folder and pick projects, **Admin → Workspaces** to create a workspace and assign projects, **Admin → Users** to create accounts (each gets a temporary password to hand over).
+
+### Account recovery (server CLI)
+Run on the server; works while the daemon is running:
+```sh
+docker compose exec daemon codeport admin list
+docker compose exec daemon codeport admin reset-password <username>   # prints a temporary password
+docker compose exec daemon codeport admin reset-2fa <username>
+docker compose exec daemon codeport admin unlock <username>
+docker compose exec daemon codeport admin create <username> [--user] [--password-stdin]
+```
 
 ## 4. Komodo (v2)
 
@@ -89,16 +111,18 @@ Field names follow the Komodo v2 docs. Check them against your Komodo version be
 1. Cloudflare Zero Trust → Networks → Tunnels → *Create tunnel* (cloudflared). Copy the token.
 2. Public hostname: `codeport.example.com` → service `http://web:3000`.
 3. Set `COMPOSE_PROFILES=tunnel`, `CLOUDFLARE_TUNNEL_TOKEN=[[CLOUDFLARE_TUNNEL_TOKEN]]`, `ACCESS_MODE=public`, `PUBLIC_URL=https://codeport.example.com`, and keep `CODEPORT_WEB_BIND=127.0.0.1`.
-4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`.
+4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`. With Access in place, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's *Audience tag*) so the daemon rejects any request that did not pass Access.
 
 > WebSockets (live chat, from P3) will be routed by an extra ingress rule `/ws/*` → `http://daemon:8787`. This doc will be updated when that lands.
 
 ## 6. Security checklist
 - [ ] The daemon has **no** published port (default).
-- [ ] `ACCESS_MODE=public` behind the tunnel, with 2FA for all users.
+- [ ] `ACCESS_MODE=public` behind the tunnel, with 2FA for all users (enforced in public mode).
+- [ ] `CODEPORT_ADMIN_PASSWORD` removed from the environment after the first start.
+- [ ] Optional: Cloudflare Access + `CF_ACCESS_TEAM_DOMAIN`/`CF_ACCESS_AUD`.
 - [ ] Only the folders Claude needs are under `CODEPORT_PROJECTS_ROOT`.
 - [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon.
-- [ ] Back up `~/.codeport/data` (SQLite).
+- [ ] Back up `~/.codeport/data` (SQLite **and** `secret.key`; without the key, 2FA must be reset for every user).
 
 ## 7. Upgrading
 - Option A: push to `master` (webhook), or *Deploy* in Komodo.

@@ -1,0 +1,992 @@
+//! End-to-end API tests through the real router and middleware.
+
+use axum::{
+    Router,
+    body::Body,
+    http::{HeaderMap, Method, Request, StatusCode, header},
+};
+use codeport_auth::{secretbox::SecretBox, totp};
+use codeport_daemon::{AppState, LimitConfig, app, bootstrap, config::Config};
+use codeport_store::{NewUser, Store, now};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use tower::ServiceExt;
+
+const ORIGIN: &str = "http://localhost:3000";
+const PW: &str = "correct horse battery 7";
+
+struct Env {
+    state: AppState,
+    router: Router,
+}
+
+async fn env_with(vars: &[(&str, &str)], limits: LimitConfig) -> Env {
+    let map: HashMap<String, String> = vars
+        .iter()
+        .map(|(k, v)| ((*k).into(), (*v).into()))
+        .collect();
+    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+    let store = Store::open_in_memory().await.unwrap();
+    let state = AppState::new(store, config, SecretBox::from_key(&[1; 32]), limits);
+    Env {
+        router: app(state.clone()),
+        state,
+    }
+}
+
+async fn env() -> Env {
+    env_with(
+        &[],
+        LimitConfig {
+            auth_per_minute: 1000,
+            api_per_minute: 10_000,
+        },
+    )
+    .await
+}
+
+impl Env {
+    fn client(&self) -> Client {
+        Client {
+            router: self.router.clone(),
+            cookie: None,
+            origin: Some(ORIGIN.into()),
+        }
+    }
+
+    async fn user(&self, name: &str, admin: bool) -> i64 {
+        let hash = codeport_auth::password::hash(PW);
+        self.state
+            .store
+            .create_user(&NewUser {
+                username: name,
+                display_name: name,
+                password_hash: &hash,
+                is_admin: admin,
+                must_change_password: false,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    /// A signed-in client for a new user.
+    async fn signed_in(&self, name: &str, admin: bool) -> (Client, i64) {
+        let id = self.user(name, admin).await;
+        let mut c = self.client();
+        let (s, b, _) = c.login(name, PW).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        (c, id)
+    }
+}
+
+struct Client {
+    router: Router,
+    cookie: Option<String>,
+    origin: Option<String>,
+}
+
+impl Client {
+    async fn call(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> (StatusCode, Value, HeaderMap) {
+        let mut req = Request::builder().method(method).uri(path);
+        req = req.header("x-forwarded-host", "localhost:3000");
+        if let Some(o) = &self.origin {
+            req = req.header(header::ORIGIN, o);
+        }
+        if let Some(c) = &self.cookie {
+            req = req.header(header::COOKIE, c);
+        }
+        let req = match body {
+            Some(b) => req
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .unwrap();
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        for sc in headers.get_all(header::SET_COOKIE) {
+            let pair = sc.to_str().unwrap().split(';').next().unwrap().to_owned();
+            self.cookie = if pair.ends_with('=') {
+                None
+            } else {
+                Some(pair)
+            };
+        }
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, json, headers)
+    }
+    async fn get(&mut self, path: &str) -> (StatusCode, Value) {
+        let (s, b, _) = self.call(Method::GET, path, None).await;
+        (s, b)
+    }
+    async fn post(&mut self, path: &str, body: Value) -> (StatusCode, Value) {
+        let (s, b, _) = self.call(Method::POST, path, Some(body)).await;
+        (s, b)
+    }
+    async fn send(&mut self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+        let (s, b, _) = self.call(method, path, Some(body)).await;
+        (s, b)
+    }
+    async fn login(&mut self, u: &str, p: &str) -> (StatusCode, Value, HeaderMap) {
+        self.call(
+            Method::POST,
+            "/api/auth/login",
+            Some(json!({"username": u, "password": p})),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn health_and_api_basics() {
+    let e = env().await;
+    let mut c = e.client();
+    assert_eq!(c.get("/healthz").await.0, StatusCode::OK);
+    let (s, _, h) = c.call(Method::GET, "/readyz", None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(
+        h.get("x-frame-options").is_none(),
+        "probes are outside /api"
+    );
+
+    let (s, b, h) = c.call(Method::GET, "/api/nope", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(b["error"], "not_found");
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    assert_eq!(h["cache-control"], "no-store");
+
+    let (s, b) = c.get("/api/me").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("unauthenticated"))
+    );
+    let (s, b) = c.get("/api/auth/config").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b["access_mode"], "local");
+}
+
+#[tokio::test]
+async fn bootstrap_login_and_forced_password_change() {
+    let e = env().await;
+    let bootstrap::Bootstrap::Generated { username, password } =
+        bootstrap::bootstrap_admin(&e.state.store, &e.state.config)
+            .await
+            .unwrap()
+    else {
+        panic!()
+    };
+    let mut c = e.client();
+    let (s, b, _) = c.login(&username, "wrong password here").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("invalid_credentials"))
+    );
+    let (s, b, h) = c.login(&username.to_uppercase(), &password).await;
+    assert_eq!((s, b["status"].as_str()), (StatusCode::OK, Some("ok")));
+    let cookie = h[header::SET_COOKIE].to_str().unwrap();
+    assert!(
+        cookie.starts_with("codeport_session=")
+            && cookie.contains("HttpOnly")
+            && cookie.contains("SameSite=Lax")
+    );
+    assert!(!cookie.contains("Secure"), "local mode over http");
+
+    let (s, me) = c.get("/api/me").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(me["must_change_password"], true);
+    assert_eq!(me["is_admin"], true);
+    let (s, b) = c.get("/api/admin/users").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("password_change_required"))
+    );
+
+    let (s, b) = c
+        .post(
+            "/api/me/password",
+            json!({"current_password": password, "new_password": "short"}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("password_too_short"))
+    );
+    let (s, _) = c
+        .post(
+            "/api/me/password",
+            json!({"current_password": password, "new_password": "a brand new passphrase"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, b) = c.get("/api/admin/users").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b.as_array().unwrap().len(), 1);
+
+    // Logout revokes the session server-side.
+    let old_cookie = c.cookie.clone();
+    assert_eq!(
+        c.post("/api/auth/logout", json!({})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(c.cookie.is_none());
+    c.cookie = old_cookie;
+    assert_eq!(c.get("/api/me").await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn lockout_after_failures() {
+    let e = env().await;
+    e.user("bob", false).await;
+    let mut c = e.client();
+    for _ in 0..5 {
+        assert_eq!(
+            c.login("bob", "not the password!").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (s, b, h) = c.login("bob", PW).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("account_locked"))
+    );
+    assert!(h.contains_key(header::RETRY_AFTER));
+    // Unknown users look the same as wrong passwords.
+    let (s, b, _) = c.login("nobody", PW).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("invalid_credentials"))
+    );
+}
+
+#[tokio::test]
+async fn two_factor_setup_login_replay_and_recovery() {
+    let e = env().await;
+    let (mut c, _) = e.signed_in("carol", false).await;
+    let (s, b) = c
+        .post("/api/me/2fa/setup", json!({"password": "nope nope nope"}))
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("wrong_password"))
+    );
+    let (s, setup) = c.post("/api/me/2fa/setup", json!({"password": PW})).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(setup["qr_svg"].as_str().unwrap().contains("<svg"));
+    assert!(
+        setup["otpauth_uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/Codeport:carol")
+    );
+    let secret = totp::secret_from_base32(setup["secret"].as_str().unwrap()).unwrap();
+    let t = u64::try_from(now()).unwrap();
+
+    assert_eq!(
+        c.post("/api/me/2fa/enable", json!({"code": "000000"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let code_now = totp::code_at(&secret, t).unwrap();
+    let (s, codes) = c
+        .post("/api/me/2fa/enable", json!({"code": code_now}))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let codes: Vec<String> = serde_json::from_value(codes["recovery_codes"].clone()).unwrap();
+    assert_eq!(codes.len(), 10);
+    c.post("/api/auth/logout", json!({})).await;
+
+    // Password alone gives a pending session that cannot use the API.
+    let (s, b, h) = c.login("carol", PW).await;
+    assert_eq!(
+        (s, b["status"].as_str()),
+        (StatusCode::OK, Some("mfa_required"))
+    );
+    assert!(
+        h[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=300")
+    );
+    assert_eq!(c.get("/api/me").await.0, StatusCode::UNAUTHORIZED);
+    // The code used to enable 2FA cannot be replayed.
+    let (s, b) = c.post("/api/auth/2fa", json!({"code": code_now})).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::UNAUTHORIZED, Some("invalid_code"))
+    );
+    let pending = c.cookie.clone();
+    let next = totp::code_at(&secret, t + 30).unwrap();
+    assert_eq!(
+        c.post("/api/auth/2fa", json!({"code": next})).await.0,
+        StatusCode::OK
+    );
+    assert_ne!(c.cookie, pending, "new token after 2FA");
+    let (s, me) = c.get("/api/me").await;
+    assert_eq!(
+        (s, me["totp_enabled"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    assert_eq!(me["recovery_codes_left"], 10);
+
+    // Recovery code works once (case and dashes don't matter).
+    c.post("/api/auth/logout", json!({})).await;
+    c.login("carol", PW).await;
+    let rc = codes[0].to_uppercase().replace('-', " ");
+    assert_eq!(
+        c.post("/api/auth/2fa", json!({"recovery_code": rc}))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    c.post("/api/auth/logout", json!({})).await;
+    c.login("carol", PW).await;
+    assert_eq!(
+        c.post("/api/auth/2fa", json!({"recovery_code": codes[0]}))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // An old pending cookie is no longer valid.
+    c.cookie = pending;
+    assert_eq!(
+        c.post("/api/auth/2fa", json!({"code": "123456"})).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn public_mode_enforces_2fa_and_secure_cookies() {
+    let e = env_with(
+        &[
+            ("ACCESS_MODE", "public"),
+            ("PUBLIC_URL", "https://cp.example.com"),
+        ],
+        LimitConfig {
+            auth_per_minute: 100,
+            api_per_minute: 1000,
+        },
+    )
+    .await;
+    e.user("dave", false).await;
+    let mut c = e.client();
+    c.origin = Some("https://cp.example.com".into());
+    let (s, _, h) = c.login("dave", PW).await;
+    assert_eq!(s, StatusCode::OK);
+    let cookie = h[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.starts_with("__Host-codeport_session=") && cookie.contains("; Secure"));
+    let (s, me) = c.get("/api/me").await;
+    assert_eq!(
+        (s, me["two_factor_required"].as_bool()),
+        (StatusCode::OK, Some(true))
+    );
+    let (s, b) = c.get("/api/workspaces").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("two_factor_setup_required"))
+    );
+    // Cannot turn 2FA off once required.
+    let (_, setup) = c.post("/api/me/2fa/setup", json!({"password": PW})).await;
+    let secret = totp::secret_from_base32(setup["secret"].as_str().unwrap()).unwrap();
+    let t = u64::try_from(now()).unwrap();
+    c.post(
+        "/api/me/2fa/enable",
+        json!({"code": totp::code_at(&secret, t).unwrap()}),
+    )
+    .await;
+    assert_eq!(c.get("/api/workspaces").await.0, StatusCode::OK);
+    let (s, b) = c
+        .post(
+            "/api/me/2fa/disable",
+            json!({"password": PW, "code": totp::code_at(&secret, t + 30).unwrap()}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("two_factor_required"))
+    );
+}
+
+#[tokio::test]
+async fn csrf_origin_and_rate_limits() {
+    let e = env_with(
+        &[],
+        LimitConfig {
+            auth_per_minute: 2,
+            api_per_minute: 1000,
+        },
+    )
+    .await;
+    e.user("erin", false).await;
+    let mut c = e.client();
+    c.origin = Some("https://evil.example".into());
+    let (s, b, _) = c.login("erin", PW).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("bad_origin"))
+    );
+    c.origin = Some(ORIGIN.into());
+    assert_eq!(
+        c.login("erin", "wrong wrong wrong").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        c.login("erin", "wrong wrong wrong").await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (s, b, h) = c.login("erin", PW).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("rate_limited"))
+    );
+    assert!(h.contains_key(header::RETRY_AFTER));
+}
+
+#[tokio::test]
+async fn admin_user_management() {
+    let e = env().await;
+    let (mut admin, admin_id) = e.signed_in("root1", true).await;
+    let (mut user, _) = e.signed_in("frank", false).await;
+    assert_eq!(user.get("/api/admin/users").await.0, StatusCode::FORBIDDEN);
+
+    let (s, b) = admin
+        .post(
+            "/api/admin/users",
+            json!({"username": "Gina", "display_name": "Gina"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let temp = b["temporary_password"].as_str().unwrap().to_owned();
+    let gina = b["user"]["id"].as_i64().unwrap();
+    assert_eq!(b["user"]["username"], "gina");
+    assert_eq!(
+        admin
+            .post("/api/admin/users", json!({"username": "gina"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin
+            .post("/api/admin/users", json!({"username": "x y"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let mut g = e.client();
+    assert_eq!(g.login("gina", &temp).await.0, StatusCode::OK);
+    assert_eq!(g.get("/api/me").await.1["must_change_password"], true);
+
+    // Disabling signs her out and blocks sign-in.
+    let (s, b) = admin
+        .send(
+            Method::PATCH,
+            &format!("/api/admin/users/{gina}"),
+            json!({"disabled": true}),
+        )
+        .await;
+    assert_eq!((s, b["disabled"].as_bool()), (StatusCode::OK, Some(true)));
+    assert_eq!(g.get("/api/me").await.0, StatusCode::UNAUTHORIZED);
+    let (s, b, _) = g.login("gina", &temp).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("account_disabled"))
+    );
+
+    // Guards: no self-demotion; last admin stays.
+    let (s, b) = admin
+        .send(
+            Method::PATCH,
+            &format!("/api/admin/users/{admin_id}"),
+            json!({"is_admin": false}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("cannot_change_self"))
+    );
+
+    let (s, b) = admin
+        .post(
+            &format!("/api/admin/users/{gina}/reset-password"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_ne!(b["temporary_password"], temp);
+
+    // Settings and audit.
+    let (s, b) = admin
+        .send(
+            Method::PUT,
+            "/api/admin/settings",
+            json!({"require_2fa": true}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("enable_own_2fa_first"))
+    );
+    let (s, b) = admin
+        .send(
+            Method::PUT,
+            "/api/admin/settings",
+            json!({"require_2fa": false}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["require_2fa"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+    e.state
+        .store
+        .set_setting(codeport_store::settings::REQUIRE_2FA, &true)
+        .await
+        .unwrap();
+    assert_eq!(
+        user.get("/api/workspaces").await.1["error"],
+        "two_factor_setup_required"
+    );
+    e.state
+        .store
+        .set_setting(codeport_store::settings::REQUIRE_2FA, &false)
+        .await
+        .unwrap();
+
+    let (s, page) = admin.get("/api/admin/audit?action=user&limit=2").await;
+    assert_eq!(s, StatusCode::OK);
+    let entries = page["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["username"], "root1");
+    assert!(
+        entries
+            .iter()
+            .all(|x| x["action"].as_str().unwrap().starts_with("user."))
+    );
+    let before = page["next_before"].as_i64().unwrap();
+    let (_, older) = admin
+        .get(&format!("/api/admin/audit?action=user&before={before}"))
+        .await;
+    assert!(!older["entries"].as_array().unwrap().is_empty());
+    let (_, logins) = admin.get("/api/admin/audit?action=auth.login").await;
+    assert!(
+        logins["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["action"] == "auth.login.ok")
+    );
+    assert_eq!(user.get("/api/admin/audit").await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn workspaces_and_rbac() {
+    let e = env().await;
+    let (mut admin, _) = e.signed_in("adm", true).await;
+    let (mut owner, owner_id) = e.signed_in("olive", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("victor", false).await;
+    let (mut outsider, _) = e.signed_in("oscar", false).await;
+
+    assert_eq!(
+        owner
+            .post("/api/workspaces", json!({"name": "X", "slug": "x1"}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, ws) = admin
+        .post(
+            "/api/workspaces",
+            json!({"name": "Team A", "slug": "team-a", "owner": "olive"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{ws}");
+    assert_eq!(ws["default_permission_mode"], "acceptEdits");
+    assert_eq!(
+        admin
+            .post("/api/workspaces", json!({"name": "Dup", "slug": "team-a"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin
+            .post("/api/workspaces", json!({"name": "Bad", "slug": "-a"}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    let (s, _) = owner
+        .post(
+            "/api/workspaces/team-a/members",
+            json!({"username": "victor", "role": "viewer"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, list) = viewer.get("/api/workspaces").await;
+    assert_eq!(
+        (s, list[0]["role"].as_str()),
+        (StatusCode::OK, Some("viewer"))
+    );
+    assert_eq!(
+        viewer
+            .get("/api/workspaces/team-a/members")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Viewer cannot change settings or members; outsider cannot even see it.
+    let (s, b) = viewer
+        .send(
+            Method::PATCH,
+            "/api/workspaces/team-a",
+            json!({"allow_bash": false}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("insufficient_role"))
+    );
+    assert_eq!(
+        viewer
+            .post(
+                "/api/workspaces/team-a/members",
+                json!({"username": "oscar", "role": "owner"})
+            )
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        outsider.get("/api/workspaces/team-a").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        outsider
+            .get("/api/workspaces")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Owner edits settings; validation applies.
+    let (s, w) = owner
+        .send(Method::PATCH, "/api/workspaces/team-a", json!({"default_model": "opus", "ask_rules": ["Bash(rm *)"], "max_concurrent": 3, "budget_usd_per_task": null}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!(w["ask_rules"], json!(["Bash(rm *)"]));
+    assert_eq!(w["default_model"], "opus");
+    assert_eq!(
+        owner
+            .send(
+                Method::PATCH,
+                "/api/workspaces/team-a",
+                json!({"default_permission_mode": "yolo"})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, w) = owner
+        .send(
+            Method::PATCH,
+            "/api/workspaces/team-a",
+            json!({"default_model": null}),
+        )
+        .await;
+    assert!(w["default_model"].is_null());
+
+    // Last owner cannot demote or remove themselves; an admin can.
+    let path = format!("/api/workspaces/team-a/members/{owner_id}");
+    assert_eq!(
+        owner
+            .send(Method::PUT, &path, json!({"role": "editor"}))
+            .await
+            .1["error"],
+        "last_owner"
+    );
+    assert_eq!(
+        owner.call(Method::DELETE, &path, None).await.0,
+        StatusCode::CONFLICT
+    );
+    // Members may leave.
+    assert_eq!(
+        viewer
+            .call(
+                Method::DELETE,
+                &format!("/api/workspaces/team-a/members/{viewer_id}"),
+                None
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        viewer.get("/api/workspaces/team-a").await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        admin
+            .send(Method::PUT, &path, json!({"role": "editor"}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+
+    // Workspace 2FA requirement reaches its members.
+    admin
+        .send(Method::PUT, &path, json!({"role": "owner"}))
+        .await;
+    owner
+        .send(
+            Method::PATCH,
+            "/api/workspaces/team-a",
+            json!({"require_2fa": true}),
+        )
+        .await;
+    assert_eq!(
+        owner.get("/api/workspaces").await.1["error"],
+        "two_factor_setup_required"
+    );
+
+    assert_eq!(
+        admin
+            .call(Method::DELETE, "/api/workspaces/team-a", None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        owner.get("/api/workspaces").await.0,
+        StatusCode::OK,
+        "requirement gone with the workspace"
+    );
+}
+
+#[tokio::test]
+async fn folders_projects_and_path_jail() {
+    let e = env().await;
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir_all(base.join("code/app/src")).unwrap();
+    std::fs::create_dir_all(base.join("code/lib")).unwrap();
+    std::fs::create_dir_all(base.join("private")).unwrap();
+    let code = base.join("code");
+
+    let (mut admin, _) = e.signed_in("adm", true).await;
+    let (mut member, member_id) = e.signed_in("mia", false).await;
+    let (s, b) = admin
+        .post("/api/admin/roots", json!({"path": "/", "label": "all"}))
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("path_forbidden"))
+    );
+    assert_eq!(
+        admin
+            .post("/api/admin/roots", json!({"path": "relative"}))
+            .await
+            .1["error"],
+        "path_not_absolute"
+    );
+    let (s, root) = admin
+        .post(
+            "/api/admin/roots",
+            json!({"path": format!("{}/../code", base.join("private").display()), "label": "Code"}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{root}");
+    assert_eq!(root["path"], code.to_str().unwrap(), "stored canonical");
+    assert_eq!(root["exists"], true);
+    let root_id = root["id"].as_i64().unwrap();
+    assert_eq!(
+        member.get("/api/admin/roots").await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (s, br) = admin
+        .get(&format!("/api/admin/roots/{root_id}/browse"))
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let names: Vec<&str> = br["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["app", "lib"]);
+    assert_eq!(
+        admin
+            .get(&format!("/api/admin/roots/{root_id}/browse?path=app"))
+            .await
+            .1["rel"],
+        "app"
+    );
+    let (s, b) = admin
+        .get(&format!(
+            "/api/admin/roots/{root_id}/browse?path=../private"
+        ))
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("path_outside_allowed"))
+    );
+
+    let (s, b) = admin
+        .post(
+            "/api/admin/projects",
+            json!({"path": base.join("private").to_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("path_outside_allowed"))
+    );
+    let (s, p) = admin
+        .post(
+            "/api/admin/projects",
+            json!({"path": code.join("app").to_str().unwrap()}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(p["name"], "app");
+    let pid = p["id"].as_i64().unwrap();
+
+    admin
+        .post("/api/workspaces", json!({"name": "W", "slug": "ws"}))
+        .await;
+    admin
+        .post(
+            "/api/workspaces/ws/members",
+            json!({"username": "mia", "role": "editor"}),
+        )
+        .await;
+    assert!(
+        member
+            .get("/api/workspaces/ws/projects")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        member
+            .call(
+                Method::PUT,
+                &format!("/api/workspaces/ws/projects/{pid}"),
+                None
+            )
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        admin
+            .call(
+                Method::PUT,
+                &format!("/api/workspaces/ws/projects/{pid}"),
+                None
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        member.get("/api/workspaces/ws/projects").await.1[0]["id"],
+        pid
+    );
+
+    // authorize_path: inside the project (even via ..), not outside it.
+    let mia = e.state.store.user_by_id(member_id).await.unwrap().unwrap();
+    let ok = codeport_daemon::routes::folders::authorize_path(
+        &e.state,
+        &mia,
+        code.join("app/src").to_str().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok.map(|p| p.id), Some(pid));
+    let sneaky = format!("{}/../lib", code.join("app").display());
+    assert!(
+        codeport_daemon::routes::folders::authorize_path(&e.state, &mia, &sneaky)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Disabling the root hides the project.
+    admin
+        .send(
+            Method::PATCH,
+            &format!("/api/admin/roots/{root_id}"),
+            json!({"enabled": false}),
+        )
+        .await;
+    assert!(
+        member
+            .get("/api/workspaces/ws/projects")
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn sessions_list_and_revoke() {
+    let e = env().await;
+    let (mut a, _) = e.signed_in("hal", false).await;
+    let mut b = e.client();
+    b.login("hal", PW).await;
+    let (_, list) = a.get("/api/me/sessions").await;
+    let list = list.as_array().unwrap().clone();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.iter().filter(|s| s["current"] == true).count(), 1);
+    let (_, r) = a.post("/api/me/sessions/revoke-others", json!({})).await;
+    assert_eq!(r["revoked"], 1);
+    assert_eq!(b.get("/api/me").await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.get("/api/me").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn cloudflare_access_guard() {
+    use codeport_auth::cf_access::CfAccess;
+    let mut e = env().await;
+    e.state.cf_access = Some(std::sync::Arc::new(CfAccess::with_static_keys(
+        "https://t.cloudflareaccess.com",
+        "aud",
+        HashMap::new(),
+    )));
+    e.router = app(e.state.clone());
+    let mut c = e.client();
+    let (s, b) = c.get("/api/auth/config").await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("cf_access_required"))
+    );
+    assert_eq!(
+        c.get("/healthz").await.0,
+        StatusCode::OK,
+        "probes stay open"
+    );
+}

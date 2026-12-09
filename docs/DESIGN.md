@@ -107,20 +107,22 @@ Self-signup, email-based password reset, SSO (possible later via Cloudflare Acce
 
 ### 3.3 Authentication (public-internet grade)
 - Passwords hashed with **argon2id**, minimum length 12, checked against a small common-password list
-- **TOTP 2FA**, required for admins and configurable per workspace/global (default: required for everyone when access mode = `public`)
+- **TOTP 2FA** with one-time recovery codes. Required for everyone in `public` mode, for admins in `private` mode, and otherwise when the global setting or one of the user's workspaces requires it (D17). Secrets are encrypted at rest (XChaCha20-Poly1305); each code works once
 - Server-side sessions (random 256-bit token, stored hashed), httpOnly + `Secure` + `SameSite=Lax` cookie, idle timeout and absolute lifetime, revocable ("log out all devices")
 - Rate limiting: per IP and per account, with lockout and backoff. The real client IP comes from `CF-Connecting-IP`, trusted only when `TRUST_PROXY=cloudflare`
 - CSRF: SameSite cookie + `Origin` check against `PUBLIC_URL` on every mutating request and WS upgrade
 - Security headers (CSP, HSTS when public, frame-ancestors none)
-- First admin: bootstrapped via env vars on first start, or `docker compose exec daemon ccm admin create`
+- First admin: from `CODEPORT_ADMIN_USERNAME`/`CODEPORT_ADMIN_PASSWORD` on first start, or `admin` with a temporary password printed once in the log. Recovery: `docker compose exec daemon codeport admin create|reset-password|reset-2fa|unlock|enable|list`
+- Lockout: 5 failed sign-ins (password or 2FA) lock the account for 1 minute, doubling up to 1 hour. Per-IP limit on `/api/auth/*` (10/min) and on the whole API (600/min)
+- Admin-set passwords (new users, resets) must be changed at first sign-in
 - **Optional defense in depth:** Cloudflare Access (email OTP / Google) in front of the tunnel. When `CF_ACCESS_AUD` is set, the daemon also verifies the `Cf-Access-Jwt-Assertion` JWT.
 - Audit log: logins (success/fail), user/workspace changes, prompts sent, approvals, stops
 
 ### 3.4 Access modes (config)
 | `ACCESS_MODE` | Effect |
 |---|---|
-| `local` | Plain HTTP allowed, `Secure` cookies off, 2FA optional |
-| `private` | For Tailscale/VPN. Same as `local` but with HTTPS recommended |
+| `local` | Plain HTTP allowed, `Secure` cookies off, 2FA optional. Client IP = web container unless `TRUST_PROXY` is set |
+| `private` | For Tailscale/VPN. Same as `local`, but 2FA required for admins |
 | `public` | `PUBLIC_URL` required, `Secure` cookies + HSTS, 2FA enforced, proxy headers trusted only from Cloudflare |
 
 ---
@@ -157,31 +159,43 @@ Crates: `axum`, `tokio`, `tower-http`, `sqlx` (SQLite, migrations), `notify`, `g
 App Router, TypeScript, Tailwind + shadcn/ui, TanStack Query, WebSocket hook, `@monaco-editor/react` (viewer and diff), `react-markdown` + `shiki`. Built as `output: "standalone"` for a small image. Holds no secrets and no business logic: it is UI plus a proxy to the daemon.
 
 ### 4.3 Data model (SQLite)
+Migrations live in `daemon/crates/store/migrations/` and are embedded in the binary and applied at startup. The DB is `$CODEPORT_DATA_DIR/codeport.db` (WAL, foreign keys on, STRICT tables, timestamps as unix seconds, files 0600). Tables under `-- later phases --` come with P3/P4.
 ```
-users(id, username UNIQUE, display_name, password_hash, is_admin, totp_secret_enc,
-      totp_enabled, disabled_at, failed_logins, locked_until, created_at)
-auth_sessions(id, user_id, token_hash, ip, user_agent, created_at, last_seen_at, expires_at, revoked_at)
+users(id, username UNIQUE NOCASE, display_name, password_hash, is_admin, must_change_password,
+      totp_secret_enc, totp_enabled, totp_last_step, failed_logins, locked_until, disabled_at,
+      created_at, updated_at)
+recovery_codes(id, user_id, code_hash, used_at, created_at)
+auth_sessions(id, user_id, token_hash UNIQUE, mfa_pending, ip, user_agent, created_at, last_seen_at,
+              expires_at, revoked_at)
 workspaces(id, name, slug UNIQUE, default_model, default_permission_mode='acceptEdits',
-           allow_bash, ask_rules_json, deny_rules_json, attribution_enabled, budget_usd_per_task, max_concurrent, require_2fa, created_at)
+           allow_bash, ask_rules_json, deny_rules_json, attribution_enabled, budget_usd_per_task, max_concurrent, require_2fa, created_at, updated_at)
 workspace_members(workspace_id, user_id, role[owner|editor|viewer], PK(workspace_id,user_id))
-allowed_roots(id, host_path UNIQUE, container_path, label, enabled)
+allowed_roots(id, path UNIQUE, label, enabled)        -- same path on host and in container (D7)
 projects(id, root_id, path UNIQUE, name)              -- an allowlisted folder
 workspace_projects(workspace_id, project_id)
+settings(key PK, value_json)
+audit_log(id, user_id, ip, action, target, payload_json, at)
+-- later phases --
 sessions_index(session_id PK, project_id, title, first_prompt, last_activity, message_count,
                cost_usd, origin[web|cli|desktop|bg], started_by_user_id NULL, jsonl_path, mtime)
 session_messages_meta(session_id, message_uuid, sent_by_user_id)  -- who typed what (web only)
 tasks(id, workspace_id, project_id, created_by, prompt, model, permission_mode, worktree,
       budget_usd, status, session_id, bg_id, created_at, started_at, finished_at, result_summary, error)
-settings(key PK, value_json)
-audit_log(id, user_id, ip, action, target, payload_json, at)
 ```
 
 ### 4.4 API sketch
 ```
-auth      POST /api/auth/login, /logout, /2fa/verify ; GET /api/me ; POST /api/me/password, /me/2fa/setup
-admin     CRUD /api/admin/users (create, disable, reset password, reset 2FA)
-          CRUD /api/admin/roots ; GET/PUT /api/admin/settings ; GET /api/admin/audit
-workspace CRUD /api/workspaces ; /api/workspaces/:ws/members ; /api/workspaces/:ws/projects
+auth      GET /api/auth/config ; POST /api/auth/login, /auth/2fa, /auth/logout
+me        GET/PATCH /api/me ; POST /api/me/password ; POST /api/me/2fa/{setup,enable,disable,recovery-codes}
+          GET /api/me/sessions ; DELETE /api/me/sessions/:id ; POST /api/me/sessions/revoke-others
+admin     GET/POST /api/admin/users ; GET/PATCH /api/admin/users/:id
+          POST /api/admin/users/:id/{reset-password,reset-2fa,unlock,revoke-sessions}
+          GET/PUT /api/admin/settings ; GET /api/admin/audit?before&user_id&action&limit
+          GET/POST /api/admin/roots ; PATCH/DELETE /api/admin/roots/:id ; GET /api/admin/roots/:id/browse?path=
+          GET/POST /api/admin/projects ; DELETE /api/admin/projects/:id
+workspace GET/POST /api/workspaces ; GET/PATCH/DELETE /api/workspaces/:slug
+          GET/POST /api/workspaces/:slug/members ; PUT/DELETE /api/workspaces/:slug/members/:user_id
+          GET /api/workspaces/:slug/projects ; PUT/DELETE /api/workspaces/:slug/projects/:project_id
 sessions  GET /api/workspaces/:ws/sessions ; GET /api/sessions/:sid
           POST /api/sessions ; POST /api/sessions/:sid/messages
           POST /api/sessions/:sid/permissions/:req ; POST /api/sessions/:sid/interrupt|stop
