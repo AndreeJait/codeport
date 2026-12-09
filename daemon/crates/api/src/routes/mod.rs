@@ -1,0 +1,100 @@
+//! HTTP routes. Every `/api` route runs behind [`crate::net::api_guard`].
+
+pub mod admin;
+pub mod auth;
+pub mod folders;
+pub mod me;
+pub mod workspaces;
+
+use crate::state::AppState;
+use axum::{
+    Router,
+    routing::{delete, get, post, put},
+};
+
+pub fn api() -> Router<AppState> {
+    Router::new()
+        // Sign-in
+        .route("/auth/config", get(auth::config))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/2fa", post(auth::two_factor))
+        .route("/auth/logout", post(auth::logout))
+        // Own account
+        .route("/me", get(me::get).patch(me::update))
+        .route("/me/password", post(me::change_password))
+        .route("/me/2fa/setup", post(me::totp_setup))
+        .route("/me/2fa/enable", post(me::totp_enable))
+        .route("/me/2fa/disable", post(me::totp_disable))
+        .route("/me/2fa/recovery-codes", post(me::regenerate_codes))
+        .route("/me/sessions", get(me::sessions))
+        .route(
+            "/me/sessions/revoke-others",
+            post(me::revoke_other_sessions),
+        )
+        .route("/me/sessions/{id}", delete(me::revoke_session))
+        // Admin
+        .route(
+            "/admin/users",
+            get(admin::list_users).post(admin::create_user),
+        )
+        .route(
+            "/admin/users/{id}",
+            get(admin::get_user).patch(admin::update_user),
+        )
+        .route(
+            "/admin/users/{id}/reset-password",
+            post(admin::reset_password),
+        )
+        .route("/admin/users/{id}/reset-2fa", post(admin::reset_2fa))
+        .route("/admin/users/{id}/unlock", post(admin::unlock))
+        .route(
+            "/admin/users/{id}/revoke-sessions",
+            post(admin::revoke_sessions),
+        )
+        .route(
+            "/admin/settings",
+            get(admin::get_settings).put(admin::put_settings),
+        )
+        .route("/admin/audit", get(admin::audit))
+        .route(
+            "/admin/roots",
+            get(folders::list_roots).post(folders::create_root),
+        )
+        .route(
+            "/admin/roots/{id}",
+            axum::routing::patch(folders::update_root).delete(folders::delete_root),
+        )
+        .route("/admin/roots/{id}/browse", get(folders::browse_root))
+        .route(
+            "/admin/projects",
+            get(folders::list_projects).post(folders::create_project),
+        )
+        .route("/admin/projects/{id}", delete(folders::delete_project))
+        // Workspaces
+        .route(
+            "/workspaces",
+            get(workspaces::list).post(workspaces::create),
+        )
+        .route(
+            "/workspaces/{slug}",
+            get(workspaces::get)
+                .patch(workspaces::update)
+                .delete(workspaces::delete),
+        )
+        .route(
+            "/workspaces/{slug}/members",
+            get(workspaces::members).post(workspaces::add_member),
+        )
+        .route(
+            "/workspaces/{slug}/members/{user_id}",
+            put(workspaces::change_member).delete(workspaces::remove_member),
+        )
+        .route(
+            "/workspaces/{slug}/projects",
+            get(folders::workspace_projects),
+        )
+        .route(
+            "/workspaces/{slug}/projects/{project_id}",
+            put(folders::assign_project).delete(folders::unassign_project),
+        )
+}

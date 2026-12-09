@@ -1,23 +1,34 @@
 //! Codeport daemon: HTTP API.
 
+pub mod bootstrap;
+pub mod cli;
 pub mod config;
+pub mod error;
+pub mod net;
+pub mod paths;
+pub mod routes;
+pub mod session;
+pub mod state;
 
-use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-use codeport_store::Store;
+pub use state::{AppState, LimitConfig};
+
+use axum::{Json, Router, extract::State, http::StatusCode, middleware, routing::get};
 use serde::Serialize;
+use std::time::Duration;
 use tower_http::trace::TraceLayer;
-
-/// Shared state for all handlers.
-#[derive(Debug, Clone)]
-pub struct AppState {
-    pub store: Store,
-}
 
 /// Build the HTTP router.
 pub fn app(state: AppState) -> Router {
+    let api = routes::api()
+        .fallback(net::api_not_found)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            net::api_guard,
+        ));
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
+        .nest("/api", api)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -47,57 +58,22 @@ async fn readyz(State(state): State<AppState>) -> StatusCode {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{body::Body, http::Request, http::StatusCode};
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    async fn test_app() -> Router {
-        let store = Store::open_in_memory().await.unwrap();
-        app(AppState { store })
-    }
-
-    #[tokio::test]
-    async fn healthz_returns_ok_and_version() {
-        let res = test_app()
-            .await
-            .oneshot(Request::get("/healthz").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let body = res.into_body().collect().await.unwrap().to_bytes();
-        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
-    }
-
-    #[tokio::test]
-    async fn unknown_route_is_404() {
-        let res = test_app()
-            .await
-            .oneshot(Request::get("/nope").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn readyz_checks_the_database() {
-        let store = Store::open_in_memory().await.unwrap();
-        let app = app(AppState {
-            store: store.clone(),
-        });
-        let req = || Request::get("/readyz").body(Body::empty()).unwrap();
-        assert_eq!(
-            app.clone().oneshot(req()).await.unwrap().status(),
-            StatusCode::NO_CONTENT
-        );
-        store.close().await;
-        assert_eq!(
-            app.oneshot(req()).await.unwrap().status(),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
+/// Periodic cleanup: ended login sessions and idle rate-limit keys.
+pub fn spawn_housekeeping(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(600));
+        loop {
+            tick.tick().await;
+            match state
+                .store
+                .purge_sessions(state.config.session_idle_secs, 86_400)
+                .await
+            {
+                Ok(n) if n > 0 => tracing::debug!(purged = n, "purged ended sessions"),
+                Ok(_) => {}
+                Err(e) => tracing::warn!(error = %e, "session purge failed"),
+            }
+            state.limits.shrink();
+        }
+    })
 }

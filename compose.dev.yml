@@ -19,6 +19,16 @@ services:
       HOST_HOME: ${HOST_HOME:?set HOST_HOME to the home directory of the host user (e.g. /home/alice)}
       CLAUDE_CONFIG_DIR: ${HOST_HOME}/.claude
       CODEPORT_LOG_FORMAT: pretty
+      ACCESS_MODE: ${ACCESS_MODE:-local}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      CODEPORT_SECRET_KEY: ${CODEPORT_SECRET_KEY:-}
+      CODEPORT_ADMIN_USERNAME: ${CODEPORT_ADMIN_USERNAME:-}
+      CODEPORT_ADMIN_PASSWORD: ${CODEPORT_ADMIN_PASSWORD:-}
+      CODEPORT_SESSION_IDLE_MINUTES: ${CODEPORT_SESSION_IDLE_MINUTES:-}
+      CODEPORT_SESSION_MAX_DAYS: ${CODEPORT_SESSION_MAX_DAYS:-}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       RUST_LOG: ${RUST_LOG:-info,codeport_daemon=debug}
     volumes:
       - ./daemon:/work
@@ -29,7 +39,7 @@ services:
     tmpfs:
       - ${HOST_HOME}/.claude/sessions:uid=${PUID:-1000},gid=${PGID:-1000},mode=0700
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/readyz"]
       interval: 10s
       timeout: 3s
       retries: 3
