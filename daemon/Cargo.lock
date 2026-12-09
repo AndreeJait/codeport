@@ -419,6 +419,10 @@ dependencies = [
 [[package]]
 name = "codeport-claude"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "codeport-daemon"

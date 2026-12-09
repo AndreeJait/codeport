@@ -1,3 +1,6 @@
-//! Claude Code CLI integration: stream-json protocol and transcript parsing.
+//! Claude Code CLI integration: transcript parsing and the stream-json protocol.
 //!
-//! See `docs/SPIKE.md` for the protocol. Implemented in P3.
+//! See `docs/SPIKE.md` for the protocol and `docs/TRANSCRIPTS.md` for the
+//! transcript format.
+
+pub mod transcript;
