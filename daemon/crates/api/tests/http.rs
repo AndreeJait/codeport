@@ -7,7 +7,7 @@ use axum::{
 };
 use codeport_auth::{secretbox::SecretBox, totp};
 use codeport_daemon::{AppState, LimitConfig, app, bootstrap, config::Config};
-use codeport_store::{NewUser, Store, now};
+use codeport_store::{NewUser, Role, Store, now};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -988,5 +988,140 @@ async fn cloudflare_access_guard() {
         c.get("/healthz").await.0,
         StatusCode::OK,
         "probes stay open"
+    );
+}
+
+#[tokio::test]
+async fn claude_sessions_list_detail_and_history() {
+    const SID: &str = "11111111-1111-4111-8111-111111111111";
+    const OUTSIDE: &str = "22222222-2222-4222-8222-222222222222";
+    let claude = tempfile::tempdir().unwrap();
+    let dir = claude.path().to_str().unwrap();
+    let e = env_with(
+        &[("CLAUDE_CONFIG_DIR", dir)],
+        LimitConfig {
+            auth_per_minute: 1000,
+            api_per_minute: 10_000,
+        },
+    )
+    .await;
+    let store = &e.state.store;
+    let root = store.create_root("/srv", "").await.unwrap();
+    let app = store
+        .create_project(root.id, "/srv/app", "app")
+        .await
+        .unwrap();
+    let ws = store.create_workspace("Team", "team").await.unwrap();
+    store.assign_project(ws.id, app.id).await.unwrap();
+
+    // Two transcripts: one in the project, one outside every project.
+    let slug = claude.path().join("projects/-srv-app");
+    std::fs::create_dir_all(&slug).unwrap();
+    let rec = |sid: &str, uuid: &str, parent: Value, cwd: &str, content: Value, role: &str| {
+        json!({"type": role, "uuid": uuid, "parentUuid": parent, "sessionId": sid, "cwd": cwd,
+               "timestamp": "2026-12-01T10:00:00Z",
+               "message": {"role": role, "id": format!("m-{uuid}"), "content": content}})
+        .to_string()
+    };
+    let mut lines = vec![rec(
+        SID,
+        "u0",
+        Value::Null,
+        "/srv/app/sub",
+        json!("first prompt"),
+        "user",
+    )];
+    for i in 1..=4 {
+        lines.push(rec(
+            SID,
+            &format!("u{i}"),
+            json!(format!("u{}", i - 1)),
+            "/srv/app/sub",
+            json!([{"type": "text", "text": format!("reply {i}")}]),
+            "assistant",
+        ));
+    }
+    std::fs::write(slug.join(format!("{SID}.jsonl")), lines.join("\n")).unwrap();
+    std::fs::write(
+        slug.join(format!("{OUTSIDE}.jsonl")),
+        rec(
+            OUTSIDE,
+            "x",
+            Value::Null,
+            "/home/someone",
+            json!("secret"),
+            "user",
+        ),
+    )
+    .unwrap();
+    let stats = e.state.indexer.as_ref().unwrap().scan().await.unwrap();
+    assert_eq!(stats.indexed, 2);
+
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    let (mut stranger, _) = e.signed_in("sam", false).await;
+    let (mut admin, _) = e.signed_in("root", true).await;
+    store
+        .set_member(ws.id, viewer_id, Role::Viewer)
+        .await
+        .unwrap();
+
+    let (s, b) = viewer.get("/api/workspaces/team/sessions").await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(b["sessions"][0]["session_id"], SID);
+    assert_eq!(b["sessions"][0]["project_name"], "app");
+    assert_eq!(b["sessions"][0]["title"], "first prompt");
+    assert!(
+        b["sessions"][0].get("jsonl_path").is_none(),
+        "no server paths in the API"
+    );
+    assert_eq!(b["has_more"], false);
+
+    let (s, b) = viewer.get(&format!("/api/sessions/{SID}")).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        (
+            b["workspace"].as_str(),
+            b["role"].as_str(),
+            b["can_operate"].as_bool()
+        ),
+        (Some("team"), Some("viewer"), Some(false))
+    );
+    assert_eq!(b["message_count"], 5);
+
+    let (s, b) = viewer
+        .get(&format!("/api/sessions/{SID}/messages?limit=2"))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(
+        (b["total"].as_u64(), b["start"].as_u64()),
+        (Some(5), Some(3))
+    );
+    assert_eq!(b["entries"][1]["blocks"][0]["text"], "reply 4");
+    let (_, b) = viewer
+        .get(&format!("/api/sessions/{SID}/messages?before=1"))
+        .await;
+    assert_eq!(b["entries"][0]["role"], "user");
+
+    // Not a member, outside every project, or not a session id: all 404.
+    for path in [
+        format!("/api/sessions/{SID}"),
+        format!("/api/sessions/{SID}/messages"),
+    ] {
+        assert_eq!(stranger.get(&path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    for path in [
+        format!("/api/sessions/{OUTSIDE}"),
+        "/api/sessions/..%2f..%2fetc".to_owned(),
+    ] {
+        assert_eq!(admin.get(&path).await.0, StatusCode::NOT_FOUND, "{path}");
+    }
+    let (s, _) = stranger.get("/api/workspaces/team/sessions").await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    // Admins see the workspace's sessions with owner rights.
+    let (s, b) = admin.get(&format!("/api/sessions/{SID}")).await;
+    assert_eq!(
+        (s, b["can_operate"].as_bool()),
+        (StatusCode::OK, Some(true))
     );
 }

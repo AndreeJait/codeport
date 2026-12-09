@@ -126,6 +126,15 @@ impl Store {
         )
     }
 
+    pub async fn workspace_by_id(&self, id: i64) -> Result<Option<Workspace>, StoreError> {
+        Ok(
+            sqlx::query_as(&format!("SELECT {COLS} FROM workspaces WHERE id = ?"))
+                .bind(id)
+                .fetch_optional(self.pool())
+                .await?,
+        )
+    }
+
     pub async fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
         Ok(
             sqlx::query_as(&format!("SELECT {COLS} FROM workspaces ORDER BY name"))

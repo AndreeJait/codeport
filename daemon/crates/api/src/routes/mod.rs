@@ -4,6 +4,7 @@ pub mod admin;
 pub mod auth;
 pub mod folders;
 pub mod me;
+pub mod sessions;
 pub mod workspaces;
 
 use crate::state::AppState;
@@ -93,6 +94,10 @@ pub fn api() -> Router<AppState> {
             "/workspaces/{slug}/projects",
             get(folders::workspace_projects),
         )
+        .route("/workspaces/{slug}/sessions", get(sessions::list))
+        // Claude sessions
+        .route("/sessions/{sid}", get(sessions::get))
+        .route("/sessions/{sid}/messages", get(sessions::history))
         .route(
             "/workspaces/{slug}/projects/{project_id}",
             put(folders::assign_project).delete(folders::unassign_project),
