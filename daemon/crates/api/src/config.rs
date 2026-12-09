@@ -1,6 +1,6 @@
 //! Daemon configuration, read from environment variables.
 
-use std::{env, fmt, net::SocketAddr};
+use std::{env, fmt, net::SocketAddr, path::PathBuf};
 
 /// Log output format.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub struct Config {
     pub bind: SocketAddr,
     /// Log format (`CODEPORT_LOG_FORMAT`: `pretty` or `json`).
     pub log_format: LogFormat,
+    /// Directory holding the SQLite database (`CODEPORT_DATA_DIR`).
+    pub data_dir: PathBuf,
 }
 
 /// A configuration value that could not be parsed.
@@ -38,6 +40,8 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 pub const DEFAULT_BIND: &str = "0.0.0.0:8787";
+/// Matches the daemon image; compose bind-mounts `CODEPORT_HOME` over its parent.
+pub const DEFAULT_DATA_DIR: &str = "/var/lib/codeport/data";
 
 impl Config {
     /// Load the configuration from the process environment.
@@ -66,7 +70,23 @@ impl Config {
             }
         };
 
-        Ok(Self { bind, log_format })
+        let data_dir = match get("CODEPORT_DATA_DIR") {
+            None => PathBuf::from(DEFAULT_DATA_DIR),
+            Some(v) if v.is_empty() => {
+                return Err(ConfigError {
+                    var: "CODEPORT_DATA_DIR",
+                    value: v,
+                    reason: "must not be empty",
+                });
+            }
+            Some(v) => PathBuf::from(v),
+        };
+
+        Ok(Self {
+            bind,
+            log_format,
+            data_dir,
+        })
     }
 }
 
@@ -88,6 +108,7 @@ mod tests {
         let c = load(&[]).unwrap();
         assert_eq!(c.bind, DEFAULT_BIND.parse().unwrap());
         assert_eq!(c.log_format, LogFormat::Pretty);
+        assert_eq!(c.data_dir, PathBuf::from(DEFAULT_DATA_DIR));
     }
 
     #[test]
@@ -95,8 +116,10 @@ mod tests {
         let c = load(&[
             ("CODEPORT_BIND", "127.0.0.1:9000"),
             ("CODEPORT_LOG_FORMAT", "json"),
+            ("CODEPORT_DATA_DIR", "/tmp/cp"),
         ])
         .unwrap();
+        assert_eq!(c.data_dir, PathBuf::from("/tmp/cp"));
         assert_eq!(c.bind, "127.0.0.1:9000".parse().unwrap());
         assert_eq!(c.log_format, LogFormat::Json);
     }
@@ -110,6 +133,10 @@ mod tests {
         assert_eq!(
             load(&[("CODEPORT_LOG_FORMAT", "xml")]).unwrap_err().var,
             "CODEPORT_LOG_FORMAT"
+        );
+        assert_eq!(
+            load(&[("CODEPORT_DATA_DIR", "")]).unwrap_err().var,
+            "CODEPORT_DATA_DIR"
         );
     }
 }

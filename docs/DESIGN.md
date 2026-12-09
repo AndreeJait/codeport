@@ -157,23 +157,28 @@ Crates: `axum`, `tokio`, `tower-http`, `sqlx` (SQLite, migrations), `notify`, `g
 App Router, TypeScript, Tailwind + shadcn/ui, TanStack Query, WebSocket hook, `@monaco-editor/react` (viewer and diff), `react-markdown` + `shiki`. Built as `output: "standalone"` for a small image. Holds no secrets and no business logic: it is UI plus a proxy to the daemon.
 
 ### 4.3 Data model (SQLite)
+Migrations live in `daemon/crates/store/migrations/` and are embedded in the binary and applied at startup. The DB is `$CODEPORT_DATA_DIR/codeport.db` (WAL, foreign keys on, STRICT tables, timestamps as unix seconds, files 0600). Tables under `-- later phases --` come with P3/P4.
 ```
-users(id, username UNIQUE, display_name, password_hash, is_admin, totp_secret_enc,
-      totp_enabled, disabled_at, failed_logins, locked_until, created_at)
-auth_sessions(id, user_id, token_hash, ip, user_agent, created_at, last_seen_at, expires_at, revoked_at)
+users(id, username UNIQUE NOCASE, display_name, password_hash, is_admin, must_change_password,
+      totp_secret_enc, totp_enabled, totp_last_step, failed_logins, locked_until, disabled_at,
+      created_at, updated_at)
+recovery_codes(id, user_id, code_hash, used_at, created_at)
+auth_sessions(id, user_id, token_hash UNIQUE, mfa_pending, ip, user_agent, created_at, last_seen_at,
+              expires_at, revoked_at)
 workspaces(id, name, slug UNIQUE, default_model, default_permission_mode='acceptEdits',
-           allow_bash, ask_rules_json, deny_rules_json, attribution_enabled, budget_usd_per_task, max_concurrent, require_2fa, created_at)
+           allow_bash, ask_rules_json, deny_rules_json, attribution_enabled, budget_usd_per_task, max_concurrent, require_2fa, created_at, updated_at)
 workspace_members(workspace_id, user_id, role[owner|editor|viewer], PK(workspace_id,user_id))
-allowed_roots(id, host_path UNIQUE, container_path, label, enabled)
+allowed_roots(id, path UNIQUE, label, enabled)        -- same path on host and in container (D7)
 projects(id, root_id, path UNIQUE, name)              -- an allowlisted folder
 workspace_projects(workspace_id, project_id)
+settings(key PK, value_json)
+audit_log(id, user_id, ip, action, target, payload_json, at)
+-- later phases --
 sessions_index(session_id PK, project_id, title, first_prompt, last_activity, message_count,
                cost_usd, origin[web|cli|desktop|bg], started_by_user_id NULL, jsonl_path, mtime)
 session_messages_meta(session_id, message_uuid, sent_by_user_id)  -- who typed what (web only)
 tasks(id, workspace_id, project_id, created_by, prompt, model, permission_mode, worktree,
       budget_usd, status, session_id, bg_id, created_at, started_at, finished_at, result_summary, error)
-settings(key PK, value_json)
-audit_log(id, user_id, ip, action, target, payload_json, at)
 ```
 
 ### 4.4 API sketch

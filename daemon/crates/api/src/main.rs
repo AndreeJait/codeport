@@ -1,4 +1,8 @@
-use codeport_daemon::config::{Config, LogFormat};
+use codeport_daemon::{
+    AppState,
+    config::{Config, LogFormat},
+};
+use codeport_store::Store;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
@@ -7,13 +11,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     init_tracing(config.log_format);
 
+    let store = Store::open(&config.data_dir).await?;
+    tracing::info!(dir = %config.data_dir.display(), "database ready");
+
     let listener = TcpListener::bind(config.bind).await?;
     tracing::info!(addr = %listener.local_addr()?, version = env!("CARGO_PKG_VERSION"), "codeport daemon listening");
 
-    axum::serve(listener, codeport_daemon::app())
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
+    axum::serve(
+        listener,
+        codeport_daemon::app(AppState {
+            store: store.clone(),
+        }),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await?;
 
+    store.close().await;
     tracing::info!("codeport daemon stopped");
     Ok(())
 }

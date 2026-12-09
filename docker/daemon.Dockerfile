@@ -93,6 +93,6 @@ CMD ["watchexec", "--restart", "--exts", "rs,toml", "--watch", "/work", "--", "c
 FROM base AS runtime
 COPY --from=build /out/codeport-daemon /usr/local/bin/codeport-daemon
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8787/healthz || exit 1
+  CMD curl -fsS http://127.0.0.1:8787/readyz || exit 1
 
 CMD ["codeport-daemon"]
