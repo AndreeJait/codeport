@@ -56,6 +56,8 @@ services:
         condition: service_healthy
     environment:
       CODEPORT_DAEMON_URL: http://daemon:8787
+      # Turns on HSTS for pages in public mode.
+      ACCESS_MODE: ${ACCESS_MODE:-local}
     ports:
       - ${CODEPORT_WEB_BIND:-127.0.0.1}:${CODEPORT_WEB_PORT:-3000}:3000
 
