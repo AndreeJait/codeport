@@ -80,9 +80,11 @@ pub struct Config {
     pub admin_password: Option<String>,
     /// `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`.
     pub cf_access: Option<CfAccessConfig>,
-    /// Folder holding Claude's config and transcripts (`CLAUDE_CONFIG_DIR`); never
-    /// allowed as (or inside) a project root.
+    /// Folder holding Claude's config and transcripts (`CLAUDE_CONFIG_DIR`, default
+    /// `$HOME/.claude`); never allowed as (or inside) a project root.
     pub claude_config_dir: Option<PathBuf>,
+    /// How often the transcript indexer rescans (`CODEPORT_INDEX_INTERVAL_SECS`, default 3).
+    pub index_interval_secs: i64,
 }
 
 impl fmt::Debug for Config {
@@ -255,7 +257,14 @@ impl Config {
             admin_username: get("CODEPORT_ADMIN_USERNAME"),
             admin_password: get("CODEPORT_ADMIN_PASSWORD"),
             cf_access,
-            claude_config_dir: get("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            claude_config_dir: get("CLAUDE_CONFIG_DIR")
+                .map(PathBuf::from)
+                .or_else(|| get("HOME").map(|h| PathBuf::from(h).join(".claude"))),
+            index_interval_secs: positive(
+                "CODEPORT_INDEX_INTERVAL_SECS",
+                get("CODEPORT_INDEX_INTERVAL_SECS"),
+                3,
+            )?,
         })
     }
 

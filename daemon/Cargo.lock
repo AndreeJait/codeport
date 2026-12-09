@@ -431,6 +431,7 @@ dependencies = [
  "axum",
  "clap",
  "codeport-auth",
+ "codeport-claude",
  "codeport-store",
  "governor",
  "http-body-util",

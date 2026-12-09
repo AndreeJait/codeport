@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 codeport-auth = { path = "../auth" }
+codeport-claude = { path = "../claude" }
 codeport-store = { path = "../store" }
 axum = { version = "0.8.9", features = ["macros"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }

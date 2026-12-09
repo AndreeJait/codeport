@@ -3,6 +3,7 @@
 use crate::{
     config::{AccessMode, Config},
     error::{ApiError, ApiResult},
+    indexer::Indexer,
 };
 use codeport_auth::{cf_access::CfAccess, secretbox::SecretBox};
 use codeport_store::{NewAudit, Store, User, settings};
@@ -83,6 +84,8 @@ pub struct AppState {
     pub secrets: SecretBox,
     pub limits: Arc<Limits>,
     pub cf_access: Option<Arc<CfAccess>>,
+    /// Transcript indexer; `None` when no Claude config folder is configured.
+    pub indexer: Option<Arc<Indexer>>,
 }
 
 impl AppState {
@@ -91,7 +94,12 @@ impl AppState {
             .cf_access
             .as_ref()
             .map(|c| Arc::new(CfAccess::new(&c.team_domain, &c.aud)));
+        let indexer = config
+            .claude_config_dir
+            .as_deref()
+            .map(|dir| Arc::new(Indexer::new(dir, store.clone())));
         Self {
+            indexer,
             store,
             config: Arc::new(config),
             secrets,
