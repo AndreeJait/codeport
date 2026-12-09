@@ -110,6 +110,101 @@ export interface AdminSettings {
 
 export const PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
 
+/** Modes offered when starting a session (the CLI's names; `manual` = `default`). */
+export const SESSION_MODES = [
+  { value: "acceptEdits", label: "Accept edits", hint: "Edits run; commands ask" },
+  { value: "manual", label: "Ask for everything", hint: "Every edit and command asks" },
+  { value: "plan", label: "Plan only", hint: "Read and plan, no changes" },
+  { value: "auto", label: "Auto", hint: "Claude decides what needs asking" },
+  { value: "bypassPermissions", label: "Bypass (admins)", hint: "Nothing asks. Admins only" },
+] as const;
+
+// ---- Claude sessions (daemon/crates/api/src/routes/sessions.rs, live.rs)
+
+export interface SessionSummary {
+  session_id: string;
+  cwd: string | null;
+  title: string | null;
+  first_prompt: string | null;
+  last_prompt: string | null;
+  model: string | null;
+  git_branch: string | null;
+  cli_version: string | null;
+  permission_mode: string | null;
+  started_at: number | null;
+  last_activity: number | null;
+  message_count: number;
+  cost_usd: number | null;
+  origin: "cli" | "web" | "task";
+  started_by_user_id: number | null;
+  started_by: string | null;
+}
+
+export interface WorkspaceSession extends SessionSummary {
+  project_id: number;
+  project_name: string;
+}
+
+export interface SessionDetail extends SessionSummary {
+  workspace: string;
+  project_id: number;
+  role: Role | null;
+  can_operate: boolean;
+}
+
+export type Block =
+  | { type: "text"; text: string }
+  | { type: "thinking"; thinking: string }
+  | { type: "tool_use"; id: string; name: string; input: unknown }
+  | { type: "tool_result"; tool_use_id: string; content: string; is_error: boolean; images: number; truncated: boolean }
+  | { type: "image"; media_type: string | null }
+  | { type: "other"; kind: string };
+
+export type Entry = { uuid: string; timestamp: string | null } & (
+  | { role: "user"; blocks: Block[] }
+  | { role: "assistant"; message_id: string | null; model: string | null; blocks: Block[] }
+  | { role: "system"; subtype: string | null; level: string | null; content: string | null }
+);
+
+export interface History {
+  total: number;
+  start: number;
+  entries: Entry[];
+  skipped_lines: number;
+  sent_by: Record<string, string>;
+}
+
+export interface PermissionRequest {
+  request_id: string;
+  tool_name: string;
+  display_name: string | null;
+  input: unknown;
+  description: string | null;
+  decision_reason: string | null;
+  tool_use_id: string | null;
+  suggestions: unknown;
+}
+
+export interface LiveState {
+  session_id: string;
+  alive: boolean;
+  busy: boolean;
+  pending_permissions: PermissionRequest[];
+  model?: string | null;
+  permission_mode?: string | null;
+  started_by?: number;
+  last_seq?: number;
+  exit_code?: number | null;
+}
+
+export type LiveEvent = { seq: number; at: number } & (
+  | { kind: "claude"; data: Record<string, unknown> }
+  | { kind: "prompt"; user_id: number; text: string }
+  | { kind: "permission_resolved"; request_id: string; by_user_id: number | null; allowed: boolean }
+  | { kind: "state"; state: LiveState }
+  | { kind: "stderr"; line: string }
+);
+
 /** Mirrors the daemon's RBAC (DESIGN §3.1). Admins act as owners. */
 export function can(role: Role | null, isAdmin: boolean, action: "view" | "operate" | "manage"): boolean {
   const rank = { viewer: 1, editor: 2, owner: 3 };

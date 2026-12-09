@@ -8,7 +8,7 @@ import { WorkspaceCards } from "./workspace-cards";
 export default function DashboardPage() {
   return (
     <>
-      <PageHeader title="Dashboard" description="Your workspaces. Sessions and tasks arrive in the next phase.">
+      <PageHeader title="Dashboard" description="Your workspaces. Open one to see its Claude sessions or start a new one.">
         <Suspense fallback={<Badge variant="outline">Checking…</Badge>}>
           <DaemonStatus />
         </Suspense>
