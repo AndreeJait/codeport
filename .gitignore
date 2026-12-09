@@ -4,6 +4,8 @@
 !.env.example
 *.pem
 *.key
+# Throwaway test keys (generated for tests only, used nowhere else)
+!daemon/crates/*/tests/fixtures/*.pem
 
 # Rust
 /daemon/target/
