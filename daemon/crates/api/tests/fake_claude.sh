@@ -6,12 +6,15 @@ while [ $# -gt 0 ]; do
   shift
 done
 echo "fake claude ready" >&2
+n=0
 while IFS= read -r line; do
   case "$line" in
     *'"subtype":"initialize"'*)
       echo '{"type":"control_response","response":{"subtype":"success","request_id":"init"}}';;
     *'"type":"user"'*)
-      echo '{"type":"user","uuid":"echo-1","message":{"role":"user","content":"x"}}'
+      n=$((n + 1))
+      text=$(printf '%s' "$line" | sed -n 's/.*"content":"\([^"]*\)".*/\1/p')
+      echo "{\"type\":\"user\",\"uuid\":\"echo-$n\",\"isReplay\":true,\"message\":{\"role\":\"user\",\"content\":\"$text\"}}"
       echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\",\"model\":\"fake-model\"}"
       case "$line" in
         *ask-permission*)
@@ -25,6 +28,7 @@ while IFS= read -r line; do
     *'"type":"control_response"'*)
       echo '{"type":"result","subtype":"success","is_error":false}';;
     *'"subtype":"interrupt"'*)
+      echo '{"type":"user","uuid":"marker","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}'
       echo '{"type":"result","subtype":"error_during_execution","is_error":true}';;
   esac
 done

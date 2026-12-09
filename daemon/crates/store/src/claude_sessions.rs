@@ -6,8 +6,8 @@ use crate::{Store, StoreError, now};
 use serde::Serialize;
 use sqlx::FromRow;
 
-/// Where a session was started.
-pub const ORIGINS: &[&str] = &["cli", "web", "task"];
+/// Where a Codeport session was started (`cli` = anywhere else).
+pub const ORIGINS: &[&str] = &["web", "task"];
 
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct ClaudeSession {
@@ -26,8 +26,10 @@ pub struct ClaudeSession {
     pub last_activity: Option<i64>,
     pub message_count: i64,
     pub cost_usd: Option<f64>,
+    /// `web`, `task`, or `cli` for sessions started outside Codeport.
     pub origin: String,
     pub started_by_user_id: Option<i64>,
+    pub started_by: Option<String>,
 }
 
 /// Metadata the indexer writes for one transcript file.
@@ -71,14 +73,22 @@ pub struct WorkspaceSession {
 
 const COLS: &str = "s.session_id, s.jsonl_path, s.cwd, s.title, s.first_prompt, s.last_prompt, \
     s.model, s.git_branch, s.cli_version, s.permission_mode, s.started_at, s.last_activity, \
-    s.message_count, s.cost_usd, s.origin, s.started_by_user_id";
+    s.message_count, s.cost_usd, COALESCE(o.origin, 'cli') AS origin, \
+    o.started_by_user_id, u.username AS started_by";
+
+/// `sessions_index s` with its origin and starter.
+const FROM: &str = "sessions_index s \
+    LEFT JOIN session_origins o ON o.session_id = s.session_id \
+    LEFT JOIN users u ON u.id = o.started_by_user_id";
+
+/// Join condition for `p`'s root being enabled (a disabled root hides its sessions).
+const ROOT_ENABLED: &str = "JOIN allowed_roots r ON r.id = p.root_id AND r.enabled = 1";
 
 /// SQL condition: session `s` runs in project `p` or a folder inside it.
 const IN_PROJECT: &str = "(s.cwd = p.path OR substr(s.cwd, 1, length(p.path) + 1) = p.path || '/')";
 
 impl Store {
-    /// Insert or refresh a session's metadata. `origin` and `started_by_user_id`
-    /// are left as they are.
+    /// Insert or refresh a session's metadata.
     pub async fn upsert_indexed_session(&self, s: &IndexedSession) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO sessions_index (session_id, jsonl_path, cwd, title, first_prompt, \
@@ -140,31 +150,76 @@ impl Store {
         session_id: &str,
         origin: &str,
         user_id: Option<i64>,
+        workspace_id: Option<i64>,
     ) -> Result<(), StoreError> {
         if !ORIGINS.contains(&origin) {
             return Err(StoreError::Invalid(format!("origin {origin:?}")));
         }
         sqlx::query(
-            "UPDATE sessions_index SET origin = ?, started_by_user_id = ? WHERE session_id = ?",
+            "INSERT INTO session_origins (session_id, origin, started_by_user_id, workspace_id, \
+               created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (session_id) DO NOTHING",
         )
+        .bind(session_id)
         .bind(origin)
         .bind(user_id)
-        .bind(session_id)
+        .bind(workspace_id)
+        .bind(now())
         .execute(self.pool())
         .await?;
         Ok(())
+    }
+
+    /// Remember that `user_id` sent a prompt; returns its id for [`Self::link_prompt`].
+    pub async fn record_prompt(&self, session_id: &str, user_id: i64) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar(
+            "INSERT INTO session_prompts (session_id, user_id, sent_at) VALUES (?, ?, ?) \
+             RETURNING id",
+        )
+        .bind(session_id)
+        .bind(user_id)
+        .bind(now())
+        .fetch_one(self.pool())
+        .await?)
+    }
+
+    /// The CLI echoed prompt `prompt_id` with its transcript uuid.
+    pub async fn link_prompt(&self, prompt_id: i64, message_uuid: &str) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE OR IGNORE session_prompts SET message_uuid = ? \
+             WHERE id = ? AND message_uuid IS NULL",
+        )
+        .bind(message_uuid)
+        .bind(prompt_id)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// Who sent each linked prompt of a session: (message uuid, username).
+    pub async fn prompt_senders(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(String, String)>, StoreError> {
+        Ok(sqlx::query_as(
+            "SELECT sp.message_uuid, u.username FROM session_prompts sp \
+             JOIN users u ON u.id = sp.user_id \
+             WHERE sp.session_id = ? AND sp.message_uuid IS NOT NULL",
+        )
+        .bind(session_id)
+        .fetch_all(self.pool())
+        .await?)
     }
 
     pub async fn claude_session(
         &self,
         session_id: &str,
     ) -> Result<Option<ClaudeSession>, StoreError> {
-        Ok(sqlx::query_as(&format!(
-            "SELECT {COLS} FROM sessions_index s WHERE s.session_id = ?"
-        ))
-        .bind(session_id)
-        .fetch_optional(self.pool())
-        .await?)
+        Ok(
+            sqlx::query_as(&format!("SELECT {COLS} FROM {FROM} WHERE s.session_id = ?"))
+                .bind(session_id)
+                .fetch_optional(self.pool())
+                .await?,
+        )
     }
 
     /// Sessions whose `cwd` is inside one of the workspace's projects, most
@@ -179,8 +234,8 @@ impl Store {
         Ok(sqlx::query_as(&format!(
             "SELECT {COLS}, p.id AS project_id, p.name AS project_name, \
                MAX(length(p.path)) AS _depth \
-             FROM sessions_index s \
-             JOIN projects p ON {IN_PROJECT} \
+             FROM {FROM} \
+             JOIN projects p ON {IN_PROJECT} {ROOT_ENABLED} \
              JOIN workspace_projects wp ON wp.project_id = p.id AND wp.workspace_id = ? \
              WHERE s.message_count > 0 AND (? IS NULL OR p.id = ?) \
              GROUP BY s.session_id \
@@ -199,7 +254,7 @@ impl Store {
     /// Workspaces (id, project id) through which `cwd` is reachable.
     pub async fn workspaces_for_cwd(&self, cwd: &str) -> Result<Vec<(i64, i64)>, StoreError> {
         Ok(sqlx::query_as(&format!(
-            "SELECT wp.workspace_id, p.id FROM projects p \
+            "SELECT wp.workspace_id, p.id FROM projects p {ROOT_ENABLED} \
              JOIN workspace_projects wp ON wp.project_id = p.id \
              JOIN (SELECT ? AS cwd) s ON {IN_PROJECT} \
              ORDER BY length(p.path) DESC"

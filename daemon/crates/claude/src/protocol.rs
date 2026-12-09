@@ -153,7 +153,8 @@ pub enum Event {
     PermissionCancelled {
         request_id: String,
     },
-    /// A prompt echoed back (`--replay-user-messages`): it was accepted.
+    /// A prompt echoed back (`--replay-user-messages`, `isReplay: true`): it
+    /// was accepted, and `uuid` is its id in the transcript.
     UserEcho {
         uuid: Option<String>,
         text: Option<String>,
@@ -208,19 +209,13 @@ pub fn classify(v: &Value) -> Event {
             Some(request_id) => Event::PermissionCancelled { request_id },
             None => Event::Other,
         },
-        (Some("user"), _) => {
-            let content = v.get("message").and_then(|m| m.get("content"));
-            let text = match content {
+        // --replay-user-messages echoes accepted prompts with `isReplay: true`;
+        // other user messages (tool results, "[Request interrupted by user]")
+        // are not echoes.
+        (Some("user"), _) if v.get("isReplay").and_then(Value::as_bool) == Some(true) => {
+            let text = match v.get("message").and_then(|m| m.get("content")) {
                 Some(Value::String(t)) => Some(t.clone()),
-                Some(Value::Array(blocks)) => {
-                    if blocks
-                        .iter()
-                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                    {
-                        return Event::Other; // tool results, not a prompt
-                    }
-                    blocks.iter().find_map(|b| s(b, "text"))
-                }
+                Some(Value::Array(blocks)) => blocks.iter().find_map(|b| s(b, "text")),
                 _ => None,
             };
             Event::UserEcho {
@@ -317,7 +312,9 @@ mod tests {
             }
         );
         assert_eq!(
-            classify(&json!({"type": "user", "uuid": "u", "message": {"content": "hi"}})),
+            classify(
+                &json!({"type": "user", "uuid": "u", "isReplay": true, "message": {"content": "hi"}})
+            ),
             Event::UserEcho {
                 uuid: Some("u".into()),
                 text: Some("hi".into())
@@ -325,6 +322,12 @@ mod tests {
         );
         assert_eq!(
             classify(&json!({"type": "user", "message": {"content": [{"type": "tool_result"}]}})),
+            Event::Other
+        );
+        assert_eq!(
+            classify(
+                &json!({"type": "user", "uuid": "m", "message": {"content": "[Request interrupted by user]"}})
+            ),
             Event::Other
         );
         assert!(matches!(

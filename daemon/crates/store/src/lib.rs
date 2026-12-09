@@ -169,6 +169,8 @@ mod tests {
         "auth_sessions",
         "projects",
         "recovery_codes",
+        "session_origins",
+        "session_prompts",
         "sessions_index",
         "settings",
         "users",

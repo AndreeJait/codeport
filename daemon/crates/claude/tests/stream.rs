@@ -64,7 +64,7 @@ fn recorded_sessions() {
     // ask rules make rm prompt even in acceptEdits.
     let c = count("04-acceptedits-ask-rules.jsonl");
     assert_eq!((c.permission, c.results, c.errors), (2, 4, 1));
-    // Recordings predate --replay-user-messages; the one "echo" is the CLI's
-    // own "[Request interrupted by user]" marker after the interrupt.
-    assert_eq!(c.echoes, 1);
+    // Recorded without --replay-user-messages: no echoes (the interrupt
+    // marker is a user message but not a replay).
+    assert_eq!(c.echoes, 0);
 }

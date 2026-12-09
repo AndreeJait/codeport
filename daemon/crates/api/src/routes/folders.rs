@@ -33,7 +33,7 @@ fn protected(state: &AppState) -> Vec<PathBuf> {
 }
 
 /// Filesystem calls are blocking.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(ApiError::internal)

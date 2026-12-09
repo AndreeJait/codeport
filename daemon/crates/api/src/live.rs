@@ -130,7 +130,12 @@ struct Inner {
     model: Option<String>,
     permission_mode: Option<String>,
     exit_code: Option<i32>,
+    /// Prompts sent but not yet echoed by the CLI: (text, stored prompt id).
+    awaiting_echo: VecDeque<(String, Option<i64>)>,
 }
+
+/// Called when the CLI echoes a stored prompt: (prompt id, transcript uuid).
+pub type EchoHook = Arc<dyn Fn(i64, String) + Send + Sync>;
 
 /// A running `claude` process.
 pub struct LiveSession {
@@ -147,6 +152,7 @@ pub struct LiveSession {
     events: broadcast::Sender<Arc<LiveEvent>>,
     ring_capacity: usize,
     inner: Mutex<Inner>,
+    echo_hook: Option<EchoHook>,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -271,12 +277,20 @@ impl LiveSession {
     }
 
     /// Send a prompt. Prompts sent during a turn are queued by the CLI.
-    pub fn send_prompt(&self, user_id: i64, text: &str) -> Result<(), LiveError> {
+    /// `prompt_id` (a stored prompt) is linked to the transcript when the CLI
+    /// echoes the prompt back.
+    pub fn send_prompt(
+        &self,
+        user_id: i64,
+        text: &str,
+        prompt_id: Option<i64>,
+    ) -> Result<(), LiveError> {
         let mut inner = self.lock();
         if !inner.alive {
             return Err(LiveError::Gone);
         }
         self.write(&protocol::user_message(text))?;
+        inner.awaiting_echo.push_back((text.to_owned(), prompt_id));
         inner.busy = true;
         inner.last_activity = Instant::now();
         self.publish_locked(
@@ -385,6 +399,7 @@ pub struct SessionManager {
     cfg: ManagerConfig,
     sessions: Registry,
     indexer: Option<Arc<Indexer>>,
+    echo_hook: Option<EchoHook>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -405,7 +420,15 @@ impl SessionManager {
             cfg,
             sessions: Arc::default(),
             indexer,
+            echo_hook: None,
         }
+    }
+
+    /// Call `hook` when a stored prompt is echoed (prompt attribution).
+    #[must_use]
+    pub fn with_echo_hook(mut self, hook: EchoHook) -> Self {
+        self.echo_hook = Some(hook);
+        self
     }
 
     pub fn get(&self, session_id: &str) -> Option<Arc<LiveSession>> {
@@ -463,7 +486,9 @@ impl SessionManager {
                 model: spec.launch.model.clone(),
                 permission_mode: Some(spec.launch.permission_mode.clone()),
                 exit_code: None,
+                awaiting_echo: VecDeque::new(),
             }),
+            echo_hook: self.echo_hook.clone(),
         });
         tracing::info!(session = %session.id, pid, resume = spec.launch.resume, "claude started");
 
@@ -515,6 +540,14 @@ impl SessionManager {
             s.stop();
         }
         idle.len()
+    }
+
+    /// Processes running for a workspace (its `max_concurrent` cap).
+    pub fn count_in_workspace(&self, workspace_id: i64) -> usize {
+        self.list()
+            .iter()
+            .filter(|s| s.workspace_id == workspace_id && s.is_alive())
+            .count()
     }
 
     /// Stop every process (daemon shutdown).
@@ -658,6 +691,21 @@ fn handle_output(s: &LiveSession, data: Value, indexer: Option<&Indexer>) {
                 ix.kick(); // the transcript changed
             }
         }
+        Event::UserEcho {
+            uuid: Some(uuid),
+            text: Some(text),
+        } => {
+            // Echoes come back in sending order; other user messages (e.g. the
+            // CLI's "[Request interrupted by user]") don't match and are skipped.
+            if inner.awaiting_echo.front().is_some_and(|(t, _)| *t == text) {
+                if let Some((_, Some(prompt_id))) = inner.awaiting_echo.pop_front() {
+                    drop(inner);
+                    if let Some(hook) = &s.echo_hook {
+                        hook(prompt_id, uuid);
+                    }
+                }
+            }
+        }
         Event::UserEcho { .. } | Event::Other => {}
     }
 }
@@ -672,9 +720,18 @@ mod tests {
     /// Run the fake through `sh`: executing a just-written file races with
     /// forks in parallel tests ("Text file busy").
     fn manager(dir: &std::path::Path, cfg: ManagerConfig) -> SessionManager {
+        manager_with_echoes(dir, cfg).0
+    }
+
+    type Echoes = Arc<Mutex<Vec<(i64, String)>>>;
+
+    /// Also returns the (prompt id, uuid) pairs the echo hook received.
+    fn manager_with_echoes(dir: &std::path::Path, cfg: ManagerConfig) -> (SessionManager, Echoes) {
         let script = dir.join("fake-claude.sh");
         std::fs::write(&script, FAKE).unwrap();
-        SessionManager::new(
+        let echoes = Arc::new(Mutex::new(Vec::new()));
+        let sink = echoes.clone();
+        let m = SessionManager::new(
             ManagerConfig {
                 program: "/bin/sh".into(),
                 args_prefix: vec![script.to_string_lossy().into_owned()],
@@ -682,6 +739,10 @@ mod tests {
             },
             None,
         )
+        .with_echo_hook(Arc::new(move |id, uuid| {
+            sink.lock().unwrap().push((id, uuid))
+        }));
+        (m, echoes)
     }
 
     fn spec(dir: &std::path::Path, id: &str) -> StartSpec {
@@ -721,7 +782,7 @@ mod tests {
     #[tokio::test]
     async fn prompt_turn_and_catch_up() {
         let tmp = tempfile::tempdir().unwrap();
-        let m = manager(tmp.path(), ManagerConfig::default());
+        let (m, echoes) = manager_with_echoes(tmp.path(), ManagerConfig::default());
         let s = m.start(spec(tmp.path(), "s1")).unwrap();
         assert!(
             Arc::ptr_eq(&s, &m.start(spec(tmp.path(), "s1")).unwrap()),
@@ -729,11 +790,12 @@ mod tests {
         );
 
         let mut sub = s.subscribe(None);
-        s.send_prompt(7, "hello").unwrap();
+        s.send_prompt(7, "hello", Some(41)).unwrap();
         wait_for(&mut sub.rx, is_result).await;
         let v = s.view();
         assert!(!v.busy && v.alive);
         assert_eq!(v.model.as_deref(), Some("fake-model"));
+        assert_eq!(*echoes.lock().unwrap(), [(41, "echo-1".to_owned())]);
 
         // A late subscriber catches up from any point without gaps.
         let all = s.subscribe(None);
@@ -765,17 +827,20 @@ mod tests {
         )
         .await;
         assert!(m.get("s1").is_none(), "ended sessions leave the registry");
-        assert!(matches!(s.send_prompt(7, "again"), Err(LiveError::Gone)));
+        assert!(matches!(
+            s.send_prompt(7, "again", None),
+            Err(LiveError::Gone)
+        ));
     }
 
     #[tokio::test]
     async fn permission_prompts_and_interrupt() {
         let tmp = tempfile::tempdir().unwrap();
-        let m = manager(tmp.path(), ManagerConfig::default());
+        let (m, echoes) = manager_with_echoes(tmp.path(), ManagerConfig::default());
         let s = m.start(spec(tmp.path(), "s2")).unwrap();
         let mut sub = s.subscribe(None);
 
-        s.send_prompt(7, "please ask-permission").unwrap();
+        s.send_prompt(7, "please ask-permission", None).unwrap();
         wait_for(&mut sub.rx, |e| matches!(&e.body, EventBody::State { state } if !state.pending_permissions.is_empty())).await;
         let p = s.pending_permission("perm-1").unwrap();
         assert_eq!(p.tool_name, "Bash");
@@ -800,11 +865,16 @@ mod tests {
         wait_for(&mut sub.rx, is_result).await;
         assert!(s.view().pending_permissions.is_empty());
 
-        s.send_prompt(7, "hang").unwrap();
+        s.send_prompt(7, "hang", None).unwrap();
         s.interrupt().unwrap();
         let ev = wait_for(&mut sub.rx, is_result).await;
         assert!(matches!(&ev.body, EventBody::Claude { data } if data["is_error"] == true));
         assert!(!s.view().busy);
+        // Prompts without a stored id and the interrupt marker link nothing.
+        assert!(echoes.lock().unwrap().is_empty());
+        s.send_prompt(7, "after", Some(5)).unwrap();
+        wait_for(&mut sub.rx, is_result).await;
+        assert_eq!(*echoes.lock().unwrap(), [(5, "echo-3".to_owned())]);
         s.stop();
     }
 

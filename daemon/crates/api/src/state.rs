@@ -101,17 +101,30 @@ impl AppState {
             .claude_config_dir
             .as_deref()
             .map(|dir| Arc::new(Indexer::new(dir, store.clone())));
-        let live = Arc::new(SessionManager::new(
-            ManagerConfig {
-                program: config.claude_bin.clone(),
-                idle_timeout: std::time::Duration::from_secs(
-                    config.claude_idle_minutes.unsigned_abs() * 60,
-                ),
-                max_live: usize::try_from(config.max_live_sessions).unwrap_or(8),
-                ..ManagerConfig::default()
-            },
-            indexer.clone(),
-        ));
+        let live = Arc::new(
+            SessionManager::new(
+                ManagerConfig {
+                    program: config.claude_bin.clone(),
+                    idle_timeout: std::time::Duration::from_secs(
+                        config.claude_idle_minutes.unsigned_abs() * 60,
+                    ),
+                    max_live: usize::try_from(config.max_live_sessions).unwrap_or(8),
+                    ..ManagerConfig::default()
+                },
+                indexer.clone(),
+            )
+            .with_echo_hook({
+                let store = store.clone();
+                Arc::new(move |prompt_id, uuid| {
+                    let store = store.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = store.link_prompt(prompt_id, &uuid).await {
+                            tracing::warn!(error = %e, "could not link prompt to transcript");
+                        }
+                    });
+                })
+            }),
+        );
         Self {
             live,
             indexer,

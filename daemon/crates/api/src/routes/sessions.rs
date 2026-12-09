@@ -34,11 +34,15 @@ pub async fn session_access(state: &AppState, a: &Authed, sid: &str) -> ApiResul
     if !crate::indexer::is_session_id(sid) {
         return Err(ApiError::not_found());
     }
-    let session = state
-        .store
-        .claude_session(sid)
-        .await?
-        .ok_or_else(ApiError::not_found)?;
+    let session = match state.store.claude_session(sid).await? {
+        Some(s) => s,
+        // Started from Codeport but no transcript yet (or not indexed yet).
+        None => state
+            .live
+            .get(sid)
+            .map(|l| unindexed(&l))
+            .ok_or_else(ApiError::not_found)?,
+    };
     let cwd = session.cwd.as_deref().ok_or_else(ApiError::not_found)?;
     let mut best: Option<(Option<Role>, i64, i64)> = None; // (role, workspace, project)
     for (ws_id, project_id) in state.store.workspaces_for_cwd(cwd).await? {
@@ -65,6 +69,30 @@ pub async fn session_access(state: &AppState, a: &Authed, sid: &str) -> ApiResul
         },
         project_id,
     })
+}
+
+/// A live session the indexer hasn't seen yet.
+fn unindexed(l: &crate::live::LiveSession) -> ClaudeSession {
+    let v = l.view();
+    ClaudeSession {
+        session_id: l.id.clone(),
+        jsonl_path: String::new(),
+        cwd: Some(l.cwd.to_string_lossy().into_owned()),
+        title: None,
+        first_prompt: None,
+        last_prompt: None,
+        model: v.model,
+        git_branch: None,
+        cli_version: None,
+        permission_mode: v.permission_mode,
+        started_at: Some(l.started_at),
+        last_activity: Some(l.started_at),
+        message_count: 0,
+        cost_usd: None,
+        origin: "web".into(),
+        started_by_user_id: Some(l.started_by),
+        started_by: None,
+    }
 }
 
 #[derive(Deserialize)]
@@ -142,6 +170,8 @@ pub struct History {
     start: usize,
     entries: Vec<Entry>,
     skipped_lines: usize,
+    /// Who sent prompts through Codeport: transcript uuid → username.
+    sent_by: std::collections::HashMap<String, String>,
 }
 
 /// `GET /api/sessions/{sid}/messages?before&limit`: a page of the visible
@@ -154,6 +184,9 @@ pub async fn history(
 ) -> ApiResult<Json<History>> {
     let s = session_access(&state, &a, &sid).await?;
     s.require(Action::View)?;
+    if s.session.jsonl_path.is_empty() {
+        return Ok(Json(page(Transcript::default(), None, None)));
+    }
     let path = std::path::PathBuf::from(&s.session.jsonl_path);
     let t = tokio::task::spawn_blocking(move || Transcript::read(&path))
         .await
@@ -162,7 +195,17 @@ pub async fn history(
             std::io::ErrorKind::NotFound => ApiError::not_found(),
             _ => ApiError::internal(e),
         })?;
-    Ok(Json(page(t, q.before, q.limit)))
+    let mut h = page(t, q.before, q.limit);
+    let shown: std::collections::HashSet<&str> =
+        h.entries.iter().map(|e| e.uuid.as_str()).collect();
+    h.sent_by = state
+        .store
+        .prompt_senders(&sid)
+        .await?
+        .into_iter()
+        .filter(|(uuid, _)| shown.contains(uuid.as_str()))
+        .collect();
+    Ok(Json(h))
 }
 
 fn page(t: Transcript, before: Option<usize>, limit: Option<usize>) -> History {
@@ -177,6 +220,7 @@ fn page(t: Transcript, before: Option<usize>, limit: Option<usize>) -> History {
         start,
         entries,
         skipped_lines: t.skipped_lines,
+        sent_by: std::collections::HashMap::new(),
     }
 }
 

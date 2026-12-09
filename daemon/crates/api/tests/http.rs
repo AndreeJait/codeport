@@ -1185,9 +1185,10 @@ async fn sse(
             }
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+    let timed_out = tokio::time::timeout(std::time::Duration::from_secs(10), read)
         .await
-        .expect("SSE frames in time");
+        .is_err();
+    assert!(!timed_out, "SSE frames in time; got {frames:#?}");
     (status, frames)
 }
 
@@ -1277,7 +1278,7 @@ async fn live_session_event_stream() {
         .await
     });
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    live.send_prompt(viewer_id, "hello").unwrap();
+    live.send_prompt(viewer_id, "hello", None).unwrap();
     let (_, frames) = watcher.await.unwrap();
     assert_eq!(frames[0].0, "state");
     assert_eq!(frames[0].2["alive"], true);
@@ -1324,4 +1325,281 @@ async fn live_session_event_stream() {
     .await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     live.stop();
+}
+
+/// An app whose SessionManager runs the fake CLI, with workspace `team`
+/// owning one project folder.
+struct LiveEnv {
+    e: Env,
+    claude: tempfile::TempDir,
+    project: tempfile::TempDir,
+    ws_id: i64,
+    project_id: i64,
+}
+
+async fn live_env() -> LiveEnv {
+    use codeport_daemon::live::{ManagerConfig, SessionManager};
+    let claude = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let mut e = env_with(
+        &[("CLAUDE_CONFIG_DIR", claude.path().to_str().unwrap())],
+        LimitConfig {
+            auth_per_minute: 1000,
+            api_per_minute: 10_000,
+        },
+    )
+    .await;
+    let script = claude.path().join("fake-claude.sh");
+    std::fs::write(&script, include_str!("fake_claude.sh")).unwrap();
+    let store = e.state.store.clone();
+    e.state.live = std::sync::Arc::new(
+        SessionManager::new(
+            ManagerConfig {
+                program: "/bin/sh".into(),
+                args_prefix: vec![script.to_string_lossy().into_owned()],
+                ..ManagerConfig::default()
+            },
+            e.state.indexer.clone(),
+        )
+        .with_echo_hook(std::sync::Arc::new(move |id, uuid| {
+            let store = store.clone();
+            tokio::spawn(async move { store.link_prompt(id, &uuid).await.unwrap() });
+        })),
+    );
+    e.router = app(e.state.clone());
+    let s = &e.state.store;
+    let canonical = std::fs::canonicalize(project.path()).unwrap();
+    let root = s.create_root("/", "").await.unwrap();
+    let p = s
+        .create_project(root.id, canonical.to_str().unwrap(), "proj")
+        .await
+        .unwrap();
+    let ws = s.create_workspace("Team", "team").await.unwrap();
+    s.assign_project(ws.id, p.id).await.unwrap();
+    LiveEnv {
+        e,
+        claude,
+        project,
+        ws_id: ws.id,
+        project_id: p.id,
+    }
+}
+
+/// The session state carried by a frame: the snapshot or a live state event.
+fn frame_state(f: &Frame) -> Option<&Value> {
+    match f.0.as_str() {
+        "state" => Some(&f.2),
+        "live" if f.2["kind"] == "state" => Some(&f.2["state"]),
+        _ => None,
+    }
+}
+
+/// Wait until the session's state (snapshot or later) matches `f`.
+async fn until(router: &Router, cookie: &str, sid: &str, f: impl Fn(&Value) -> bool) {
+    let path = format!("/api/sessions/{sid}/events");
+    let hit = |fr: &Frame| frame_state(fr).is_some_and(&f);
+    let (s, frames) = sse(router, cookie, &path, None, |fr| fr.iter().any(hit)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(frames.iter().any(hit));
+}
+
+#[tokio::test]
+async fn live_session_actions() {
+    let l = live_env().await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut owner, owner_id) = e.signed_in("olga", false).await;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut ed2, ed2_id) = e.signed_in("erin", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    for (id, role) in [
+        (owner_id, Role::Owner),
+        (ed_id, Role::Editor),
+        (ed2_id, Role::Editor),
+        (viewer_id, Role::Viewer),
+    ] {
+        s.set_member(l.ws_id, id, role).await.unwrap();
+    }
+    let new = |extra: Value| {
+        let mut b = json!({"workspace": "team", "project_id": l.project_id});
+        b.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        b
+    };
+
+    // Viewers can't start sessions; nobody can bypass permissions but admins.
+    assert_eq!(
+        viewer.post("/api/sessions", new(json!({}))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .post(
+            "/api/sessions",
+            new(json!({"permission_mode": "bypassPermissions"})),
+        )
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("admin_required"))
+    );
+    assert_eq!(
+        ed.post("/api/sessions", new(json!({"model": "--evil"})))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        ed.post("/api/sessions", new(json!({"project_id": 999})))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Start with a first prompt.
+    let (st, b) = ed
+        .post("/api/sessions", new(json!({"prompt": "hello"})))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let sid = b["session_id"].as_str().unwrap().to_owned();
+    let ed_cookie = ed.cookie.clone().unwrap();
+    until(&e.router, &ed_cookie, &sid, |st| st["busy"] == false).await;
+
+    // Visible before any transcript exists; the viewer can read but not act.
+    let (st, b) = viewer.get(&format!("/api/sessions/{sid}")).await;
+    assert_eq!(
+        (st, b["origin"].as_str(), b["can_operate"].as_bool()),
+        (StatusCode::OK, Some("web"), Some(false))
+    );
+    let msg = format!("/api/sessions/{sid}/messages");
+    assert_eq!(
+        viewer.post(&msg, json!({"text": "hi"})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        ed.post(&msg, json!({"text": "  "})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Permission prompt: answered by another editor, audited.
+    assert_eq!(
+        ed.post(&msg, json!({"text": "ask-permission"})).await.0,
+        StatusCode::ACCEPTED
+    );
+    until(&e.router, &ed_cookie, &sid, |st| {
+        st["pending_permissions"][0]["request_id"] == "perm-1"
+    })
+    .await;
+    let perm = format!("/api/sessions/{sid}/permissions/perm-1");
+    assert_eq!(
+        viewer.post(&perm, json!({"behavior": "allow"})).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        ed2.post(
+            &format!("/api/sessions/{sid}/permissions/nope"),
+            json!({"behavior": "allow"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        ed2.post(&perm, json!({"behavior": "deny", "message": "no"}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        ed2.post(&perm, json!({"behavior": "deny"})).await.0,
+        StatusCode::NOT_FOUND,
+        "answered once"
+    );
+    let (_, audit) = {
+        let (mut admin, _) = e.signed_in("root", true).await;
+        admin
+            .get("/api/admin/audit?action=session.permission")
+            .await
+    };
+    let entries = audit["entries"]
+        .as_array()
+        .or(audit.as_array())
+        .unwrap()
+        .clone();
+    assert!(
+        entries
+            .iter()
+            .any(|a| a["payload"]["tool"] == "Bash" && a["payload"]["allowed"] == false),
+        "{audit}"
+    );
+
+    // Interrupt; stop needs owner rights unless you started it.
+    assert_eq!(
+        ed2.post(&format!("/api/sessions/{sid}/interrupt"), json!({}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let stop = format!("/api/sessions/{sid}/stop");
+    assert_eq!(ed2.post(&stop, json!({})).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(owner.post(&stop, json!({})).await.0, StatusCode::NO_CONTENT);
+    // No transcript from the fake CLI, so once it exits the session is gone: poll.
+    for _ in 0..250 {
+        if e.state.live.get(&sid).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(e.state.live.get(&sid).is_none(), "stopped");
+
+    // Without a transcript the session doesn't exist once its process is gone.
+    assert_eq!(
+        ed.post(&msg, json!({"text": "again"})).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // With one (the real CLI writes it), a prompt resumes the session.
+    let slug = l.claude.path().join("projects/x");
+    std::fs::create_dir_all(&slug).unwrap();
+    let cwd = std::fs::canonicalize(l.project.path()).unwrap();
+    let rec = json!({"type": "user", "uuid": "echo-1", "parentUuid": null, "sessionId": sid,
+        "cwd": cwd, "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "user", "content": "hello"}});
+    std::fs::write(slug.join(format!("{sid}.jsonl")), rec.to_string()).unwrap();
+    e.state.indexer.as_ref().unwrap().scan().await.unwrap();
+    assert_eq!(
+        ed2.post(&msg, json!({"text": "resumed"})).await.0,
+        StatusCode::ACCEPTED
+    );
+    assert!(e.state.live.get(&sid).is_some());
+    until(&e.router, &ed_cookie, &sid, |st| st["busy"] == false).await;
+
+    // The first prompt is attributed to its sender in the history.
+    let (_, h) = viewer.get(&msg).await;
+    assert_eq!(h["sent_by"]["echo-1"], "eddie", "{h}");
+    let (_, b) = viewer.get(&format!("/api/sessions/{sid}")).await;
+    assert_eq!(b["started_by"], "eddie");
+
+    // Workspace limits: budget cap and concurrency cap.
+    let (mut admin, _) = e.signed_in("root2", true).await;
+    let (st, b) = admin
+        .send(
+            Method::PATCH,
+            "/api/workspaces/team",
+            json!({"max_concurrent": 1, "budget_usd_per_task": 2.0}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(
+        ed.post("/api/sessions", new(json!({"max_budget_usd": 5.0})))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (st, b) = ed.post("/api/sessions", new(json!({}))).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("workspace_busy")),
+        "{b}"
+    );
+    e.state.live.stop_all();
 }
