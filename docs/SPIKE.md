@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-09 · **CLI version:** 2.1.340 · **Image:** ubuntu:24.04
 Goal: de-risk the unknowns in [DESIGN.md](DESIGN.md) before writing the daemon.
-Fixtures (sanitized): `spike/fixtures-clean/*.jsonl`, to be moved to `daemon/crates/claude/tests/fixtures/`.
+Fixtures (sanitized with `spike/sanitize.py`): `daemon/crates/claude/tests/fixtures/stream/*.jsonl`.
 
 ## Summary
 
