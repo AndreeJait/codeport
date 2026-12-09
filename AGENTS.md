@@ -11,7 +11,7 @@ Full design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Project
 Codeport: a self-hosted, multi-user web app to run and manage Claude Code on a server.
-- `web/`: Next.js (App Router, TypeScript, Tailwind + shadcn/ui). UI plus a proxy only; no business logic, no secrets.
+- `web/`: Next.js (App Router, TypeScript, Tailwind + shadcn/ui). UI plus a proxy only; no business logic, no secrets. Next.js 16+ differs from older versions: follow `web/AGENTS.md` and read `web/node_modules/next/dist/docs/` before writing web code.
 - `daemon/`: Rust (axum, tokio, sqlx/SQLite). Owns all logic: auth, RBAC, sessions, the `claude` CLI process, files, git, tasks.
 - `~/.claude` is the source of truth for transcripts. SQLite stores only app data.
 
@@ -21,7 +21,7 @@ Codeport: a self-hosted, multi-user web app to run and manage Claude Code on a s
 - Never commit secrets (`.env`, tokens, `~/.claude` contents).
 
 ## Runtime & tooling
-- **Docker only.** Do not install Rust, Node, pnpm or other toolchains on the host. Build, run, test and lint inside containers (`compose.dev.yml`).
+- **Docker only.** Do not install Rust, Node, pnpm or other toolchains on the host. Build, run, test and lint inside containers: `scripts/cargo.sh`, `scripts/node.sh`, `compose.dev.yml`.
 - Deployment: **Komodo** builds images on the server (registry `local`, or `ghcr` when configured) and deploys this repo's `compose.yml` as a Stack. Do not add systemd units or host-level installs.
 - The daemon image is Ubuntu 24.04 + the `claude` CLI + mise. It runs as `PUID`/`PGID` (default 1000) with `HOME=$HOST_HOME` (the host user's home). The host `~/.claude` **directory** (with `CLAUDE_CONFIG_DIR=$HOST_HOME/.claude`) and project roots are mounted at the **same absolute paths** as on the host, so transcripts and `--resume` work across the host and the container. Never bind-mount `~/.claude.json` as a single file (see docs/SPIKE.md §5).
 - No root/sudo and no Docker socket in containers by default.

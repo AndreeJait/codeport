@@ -40,6 +40,10 @@ Codeport does not reimplement Claude Code; it **drives the official `claude` CLI
 - `web/`: Next.js UI.
 - Ships as Docker images with a `compose.yml`; works with any Docker host (Komodo, Portainer, plain `docker compose`).
 
+## Deploy
+
+See [docs/DEPLOY.md](docs/DEPLOY.md): plain `docker compose`, Komodo, Cloudflare Tunnel, GHCR.
+
 ## Requirements
 
 - A Linux server with Docker

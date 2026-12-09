@@ -1,0 +1,67 @@
+# Codeport development stack: hot reload for daemon and web, no host toolchains.
+#   cp .env.example .env   # set PUID/PGID/HOST_HOME
+#   docker compose -f compose.dev.yml up --build
+# Web: http://127.0.0.1:${CODEPORT_WEB_PORT:-3000}
+name: codeport-dev
+
+services:
+  daemon:
+    build:
+      context: .
+      dockerfile: docker/daemon.Dockerfile
+      target: dev
+      args:
+        CLAUDE_VERSION: ${CLAUDE_VERSION:-2.1.340}
+        APT_EXTRA: ${APT_EXTRA:-}
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      HOST_HOME: ${HOST_HOME:?set HOST_HOME to the home directory of the host user (e.g. /home/alice)}
+      CLAUDE_CONFIG_DIR: ${HOST_HOME}/.claude
+      CODEPORT_LOG_FORMAT: pretty
+      RUST_LOG: ${RUST_LOG:-info,codeport_daemon=debug}
+    volumes:
+      - ./daemon:/work
+      - ${HOST_HOME}/.claude:${HOST_HOME}/.claude
+      - ${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}:${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}
+      - dev-data:/var/lib/codeport/data
+      - dev-tools:/var/lib/codeport/tools
+    tmpfs:
+      - ${HOST_HOME}/.claude/sessions:uid=${PUID:-1000},gid=${PGID:-1000},mode=0700
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      # First compile can take a few minutes.
+      start_period: 10m
+
+  web:
+    image: node:22-bookworm-slim
+    user: "${PUID:-1000}:${PGID:-1000}"
+    working_dir: /repo/web
+    # Same cache layout as scripts/node.sh, so node_modules works with both.
+    environment:
+      HOME: /cache/node-home
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      COREPACK_HOME: /cache/node-home/.corepack
+      npm_config_store_dir: /cache/pnpm-store
+      pnpm_config_store_dir: /cache/pnpm-store
+      NEXT_TELEMETRY_DISABLED: "1"
+      CODEPORT_DAEMON_URL: http://daemon:8787
+      PATH: /cache/node-home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+    command:
+      - sh
+      - -c
+      - mkdir -p "$$HOME/.local/bin" && corepack enable --install-directory "$$HOME/.local/bin" && pnpm install --frozen-lockfile && exec pnpm dev --hostname 0.0.0.0 --port 3000
+    volumes:
+      - .:/repo
+      - ${CODEPORT_CACHE:-${HOST_HOME}/.cache/codeport}:/cache
+    ports:
+      - 127.0.0.1:${CODEPORT_WEB_PORT:-3000}:3000
+    depends_on:
+      - daemon
+
+volumes:
+  dev-data:
+  dev-tools:

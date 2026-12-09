@@ -1,0 +1,10 @@
+.git
+**/node_modules
+**/.next
+daemon/target
+spike
+docs
+.claude
+.env
+.env.*
+**/*.log

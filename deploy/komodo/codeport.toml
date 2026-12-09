@@ -1,0 +1,68 @@
+# Komodo (v2) Resource Sync for Codeport. See docs/DEPLOY.md §4.
+# Field names follow the Komodo v2 docs; check them against your Komodo version.
+# Replace <server>, <owner> and the environment values before syncing.
+
+## Option A: build on the server from the repo, no registry.
+[[stack]]
+name = "codeport"
+description = "Codeport: self-hosted control panel for Claude Code"
+tags = ["codeport"]
+deploy = true
+
+[stack.config]
+server = "<server>"
+git_provider = "github.com"
+repo = "<owner>/codeport"
+branch = "master"
+file_paths = ["compose.yml"]
+run_build = true
+webhook_force_deploy = true
+auto_update = false
+environment = """
+PUID = 1000
+PGID = 1000
+HOST_HOME = /home/<user>
+# CODEPORT_HOME = /home/<user>/.codeport   (default)
+# CODEPORT_PROJECTS_ROOT = /home/<user>/workspace
+ACCESS_MODE = public
+PUBLIC_URL = https://codeport.example.com
+CODEPORT_WEB_BIND = 127.0.0.1
+CODEPORT_WEB_PORT = 3000
+COMPOSE_PROFILES = tunnel
+CLOUDFLARE_TUNNEL_TOKEN = [[CLOUDFLARE_TUNNEL_TOKEN]]
+CLAUDE_VERSION = 2.1.340
+APT_EXTRA =
+"""
+
+## Option B: Komodo Builds pushing to GHCR (uncomment; then set run_build = false,
+## auto_update = true, and CODEPORT_IMAGE_PREFIX = ghcr.io/<owner-lowercase>/codeport above).
+#
+# [[build]]
+# name = "codeport-daemon"
+# [build.config]
+# builder = "<builder>"
+# repo = "<owner>/codeport"
+# branch = "master"
+# build_path = "."
+# dockerfile_path = "docker/daemon.Dockerfile"
+# image_name = "codeport-daemon"
+# image_registry = [
+#   { domain = "ghcr.io", account = "<ghcr-account>", organization = "" }
+# ]
+# build_args = """
+# CLAUDE_VERSION=2.1.340
+# APT_EXTRA=
+# """
+#
+# [[build]]
+# name = "codeport-web"
+# [build.config]
+# builder = "<builder>"
+# repo = "<owner>/codeport"
+# branch = "master"
+# build_path = "."
+# dockerfile_path = "docker/web.Dockerfile"
+# image_name = "codeport-web"
+# image_registry = [
+#   { domain = "ghcr.io", account = "<ghcr-account>", organization = "" }
+# ]
