@@ -9,7 +9,16 @@ Thanks for your interest! Codeport is early (design phase); the best way to help
 
 ## Development
 Everything runs in Docker; you don't need Rust or Node installed on your machine.
-Instructions will land with the scaffold (`compose.dev.yml`).
+
+**Daemon (Rust):** `scripts/cargo.sh` runs cargo in a container (it builds `docker/rust-dev.Dockerfile` once, and caches crates in `~/.cache/codeport`):
+```sh
+scripts/cargo.sh fmt --all -- --check
+scripts/cargo.sh clippy --all-targets -- -D warnings
+scripts/cargo.sh test
+```
+Config env vars: `CODEPORT_BIND` (default `0.0.0.0:8787`), `CODEPORT_LOG_FORMAT` (`pretty`|`json`), `RUST_LOG`.
+
+The full dev loop (`compose.dev.yml`) lands with the rest of the scaffold.
 
 ## Pull requests
 1. Fork the repo and create a branch from `master` (`feat/...`, `fix/...`, `docs/...`).
