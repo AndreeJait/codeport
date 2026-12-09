@@ -1,0 +1,65 @@
+# Codeport production stack. Configure via .env (see .env.example).
+#   docker compose up -d                      # web on ${CODEPORT_WEB_BIND}:${CODEPORT_WEB_PORT}
+#   docker compose --profile tunnel up -d     # + Cloudflare Tunnel
+name: codeport
+
+
+services:
+  daemon:
+    image: ${CODEPORT_IMAGE_PREFIX:-codeport}-daemon:${CODEPORT_TAG:-latest}
+    build:
+      context: .
+      dockerfile: docker/daemon.Dockerfile
+      args:
+        CLAUDE_VERSION: ${CLAUDE_VERSION:-2.1.340}
+        APT_EXTRA: ${APT_EXTRA:-}
+    restart: unless-stopped
+    # No ports: the daemon is only reachable from `web` on the internal network.
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      HOST_HOME: ${HOST_HOME:?set HOST_HOME to the home directory of the host user (e.g. /home/alice)}
+      CLAUDE_CONFIG_DIR: ${HOST_HOME}/.claude
+      ACCESS_MODE: ${ACCESS_MODE:-local}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      ALLOW_SUDO: ${ALLOW_SUDO:-false}
+      RUST_LOG: ${RUST_LOG:-info}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+    volumes:
+      # Shared Claude history/login. Directory mount only, at the same absolute path (docs/SPIKE.md §5).
+      - ${HOST_HOME}/.claude:${HOST_HOME}/.claude
+      # Folders Claude may work in, at the same absolute path. The in-app allowlist narrows this further.
+      - ${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}:${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}
+      - data:/var/lib/codeport/data
+      - tools:/var/lib/codeport/tools
+    tmpfs:
+      # Keep container PIDs out of the host's Claude session registry.
+      - ${HOST_HOME}/.claude/sessions:uid=${PUID:-1000},gid=${PGID:-1000},mode=0700
+
+  web:
+    image: ${CODEPORT_IMAGE_PREFIX:-codeport}-web:${CODEPORT_TAG:-latest}
+    build:
+      context: .
+      dockerfile: docker/web.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      daemon:
+        condition: service_healthy
+    environment:
+      CODEPORT_DAEMON_URL: http://daemon:8787
+    ports:
+      - ${CODEPORT_WEB_BIND:-127.0.0.1}:${CODEPORT_WEB_PORT:-3000}:3000
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - web
+
+volumes:
+  data:
+  tools:
