@@ -18,6 +18,15 @@ scripts/cargo.sh test
 ```
 Config env vars: `CODEPORT_BIND` (default `0.0.0.0:8787`), `CODEPORT_LOG_FORMAT` (`pretty`|`json`), `RUST_LOG`.
 
+**Web (Next.js):** `scripts/node.sh` runs node/pnpm in a container, in `web/` by default:
+```sh
+scripts/node.sh pnpm install
+scripts/node.sh pnpm lint
+scripts/node.sh pnpm typecheck
+scripts/node.sh pnpm build
+```
+Config env var: `CODEPORT_DAEMON_URL` (default `http://daemon:8787`), read at request time.
+
 The full dev loop (`compose.dev.yml`) lands with the rest of the scaffold.
 
 ## Pull requests
