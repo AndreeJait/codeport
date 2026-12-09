@@ -4,6 +4,7 @@ use crate::{
     config::{AccessMode, Config},
     error::{ApiError, ApiResult},
     indexer::Indexer,
+    live::{ManagerConfig, SessionManager},
 };
 use codeport_auth::{cf_access::CfAccess, secretbox::SecretBox};
 use codeport_store::{NewAudit, Store, User, settings};
@@ -86,6 +87,8 @@ pub struct AppState {
     pub cf_access: Option<Arc<CfAccess>>,
     /// Transcript indexer; `None` when no Claude config folder is configured.
     pub indexer: Option<Arc<Indexer>>,
+    /// Running `claude` processes.
+    pub live: Arc<SessionManager>,
 }
 
 impl AppState {
@@ -98,7 +101,19 @@ impl AppState {
             .claude_config_dir
             .as_deref()
             .map(|dir| Arc::new(Indexer::new(dir, store.clone())));
+        let live = Arc::new(SessionManager::new(
+            ManagerConfig {
+                program: config.claude_bin.clone(),
+                idle_timeout: std::time::Duration::from_secs(
+                    config.claude_idle_minutes.unsigned_abs() * 60,
+                ),
+                max_live: usize::try_from(config.max_live_sessions).unwrap_or(8),
+                ..ManagerConfig::default()
+            },
+            indexer.clone(),
+        ));
         Self {
+            live,
             indexer,
             store,
             config: Arc::new(config),

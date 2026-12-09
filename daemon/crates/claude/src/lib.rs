@@ -3,4 +3,5 @@
 //! See `docs/SPIKE.md` for the protocol and `docs/TRANSCRIPTS.md` for the
 //! transcript format.
 
+pub mod protocol;
 pub mod transcript;

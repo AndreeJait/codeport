@@ -85,6 +85,12 @@ pub struct Config {
     pub claude_config_dir: Option<PathBuf>,
     /// How often the transcript indexer rescans (`CODEPORT_INDEX_INTERVAL_SECS`, default 3).
     pub index_interval_secs: i64,
+    /// The Claude Code CLI (`CODEPORT_CLAUDE_BIN`, default `claude` on PATH).
+    pub claude_bin: PathBuf,
+    /// Most `claude` processes at once (`CODEPORT_MAX_LIVE_SESSIONS`, default 8).
+    pub max_live_sessions: i64,
+    /// Stop an idle `claude` process after this long (`CODEPORT_CLAUDE_IDLE_MINUTES`, default 15).
+    pub claude_idle_minutes: i64,
 }
 
 impl fmt::Debug for Config {
@@ -264,6 +270,18 @@ impl Config {
                 "CODEPORT_INDEX_INTERVAL_SECS",
                 get("CODEPORT_INDEX_INTERVAL_SECS"),
                 3,
+            )?,
+            claude_bin: get("CODEPORT_CLAUDE_BIN")
+                .map_or_else(|| PathBuf::from("claude"), PathBuf::from),
+            max_live_sessions: positive(
+                "CODEPORT_MAX_LIVE_SESSIONS",
+                get("CODEPORT_MAX_LIVE_SESSIONS"),
+                8,
+            )?,
+            claude_idle_minutes: positive(
+                "CODEPORT_CLAUDE_IDLE_MINUTES",
+                get("CODEPORT_CLAUDE_IDLE_MINUTES"),
+                15,
             )?,
         })
     }
