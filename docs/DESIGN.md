@@ -34,7 +34,7 @@ The first deployment target (any similar Linux host works):
 | Chat from code | `claude -p --input-format stream-json --output-format stream-json --include-partial-messages` (same protocol as the Agent SDKs) |
 | Approvals in the UI | `--permission-prompts host` / `--permission-prompt-tool` |
 | Resume / fork / name | `--resume <id>`, `--session-id`, `--fork-session`, `-n` |
-| Background tasks | `claude --bg`, `claude agents --json --all`, `claude logs/stop/rm/respawn` |
+| Background tasks | ~~`claude --bg`~~ (rejected after P0: TUI-only). Use headless `claude -p` stream-json processes run by our TaskRunner |
 | Isolation | `-w/--worktree` (each task gets its own git worktree) |
 | Limits | `--max-budget-usd`, `--model`, `--effort`, `--permission-mode`, `--allowedTools/--disallowedTools` |
 | Container auth | `claude setup-token` creates a long-lived token, passed as `CLAUDE_CODE_OAUTH_TOKEN` |
@@ -148,6 +148,8 @@ Self-signup, email-based password reset, SSO (possible later via Cloudflare Acce
 
 ### 4.1 Rust daemon
 Crates: `axum`, `tokio`, `tower-http`, `sqlx` (SQLite, migrations), `notify`, `git2`, `argon2`, `totp-rs`, `governor` (rate limits), `jsonwebtoken` (CF Access), `serde`, `tracing`.
+- **Claude invocation** (verified in P0, see SPIKE.md): `claude -p --input-format stream-json --output-format stream-json --include-partial-messages --verbose --permission-prompt-tool stdio --permission-mode <mode> --settings <generated.json> [--resume <id>]`. Send the `initialize` control request first. **`--permission-prompt-tool stdio` is mandatory**, otherwise prompts are auto-denied.
+- **Generated per-session settings:** workspace "always ask" rules (default `Bash(rm *)`, `Bash(mv *)`, `Bash(git push *)`, because `acceptEdits` otherwise auto-approves simple file commands), deny rules, and attribution on/off.
 - **SessionManager:** one `LiveSession { child, stdin_tx, broadcast_tx, ring_buffer, owner, workspace }` per running chat. The ring buffer lets a reconnecting browser catch up. Idle processes are reaped (and resumed later with `--resume`).
 - **Who started what:** each session records the user who started it. Messages from other editors are allowed and attributed in our DB.
 
@@ -160,7 +162,7 @@ users(id, username UNIQUE, display_name, password_hash, is_admin, totp_secret_en
       totp_enabled, disabled_at, failed_logins, locked_until, created_at)
 auth_sessions(id, user_id, token_hash, ip, user_agent, created_at, last_seen_at, expires_at, revoked_at)
 workspaces(id, name, slug UNIQUE, default_model, default_permission_mode='acceptEdits',
-           allow_bash, budget_usd_per_task, max_concurrent, require_2fa, created_at)
+           allow_bash, ask_rules_json, deny_rules_json, attribution_enabled, budget_usd_per_task, max_concurrent, require_2fa, created_at)
 workspace_members(workspace_id, user_id, role[owner|editor|viewer], PK(workspace_id,user_id))
 allowed_roots(id, host_path UNIQUE, container_path, label, enabled)
 projects(id, root_id, path UNIQUE, name)              -- an allowlisted folder
@@ -225,11 +227,14 @@ compose.dev.yml       cargo-watch + next dev, source bind-mounted, cargo/pnpm ca
 - Volumes: `ccm-data` (SQLite) plus bind mounts for the allowed roots.
 - **Adding a new allowed root means changing compose mounts and redeploying.** Simplest approach: mount one parent (e.g. `$HOST_HOME/workspace`) and let the app's allowlist pick sub-folders from it, so no redeploy is needed.
 
-### 5.2 Claude credentials & history — DECIDED: share the host's
-- Bind-mount the host `~/.claude` and `~/.claude.json` into the daemon. One history and one login across terminal, Claude Desktop and the web app.
-- **Paths must be identical inside and outside the container.** Transcript folders are named after the absolute `cwd` (e.g. `/home/alice/workspace/my-app` → `-home-alice-workspace-my-app`), and `--resume` looks a session up by its cwd. So the container uses `HOME=$HOST_HOME`, and project roots are mounted at the **same absolute path** (`$HOST_HOME/workspace:$HOST_HOME/workspace`). Nothing user-specific is hardcoded; `HOST_HOME`, `PUID` and `PGID` come from `.env` (open-source project).
-- Pin the image's CLI version close to the host's (`CLAUDE_VERSION` build arg), so both write a compatible format.
-- Fallback for login (e.g. the OAuth refresh fails inside the container): `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
+### 5.2 Claude credentials & history — DECIDED: share the host's `~/.claude` (updated after P0 spike)
+- Mount **only the directory** `$HOST_HOME/.claude` and set `CLAUDE_CONFIG_DIR=$HOST_HOME/.claude` in the daemon. One history, file history and login across terminal, Claude Desktop and the web app.
+- **Never bind-mount `~/.claude.json` as a single file.** The CLI replaces it atomically, so the container would keep a stale copy (SPIKE §5). With `CLAUDE_CONFIG_DIR` the container's own config lives at `~/.claude/.claude.json`.
+- The daemon marks admin-allowlisted folders as trusted in that container config (atomic write).
+- Mount a `tmpfs` over `$HOST_HOME/.claude/sessions` so container PIDs never reach the host's session registry.
+- **Paths must be identical inside and outside the container.** Transcript folders are named after the absolute `cwd` (e.g. `/home/alice/workspace/my-app` → `-home-alice-workspace-my-app`), and `--resume` looks a session up by its cwd. So the container uses `HOME=$HOST_HOME`, and project roots are mounted at the **same absolute path**. Nothing user-specific is hardcoded; `HOST_HOME`, `PUID` and `PGID` come from `.env`.
+- Pin the image's CLI version close to the host's (`CLAUDE_VERSION` build arg); download it from the official release bucket and verify its sha256.
+- Optional login fallback: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`.
 
 ### 5.3 Build & deploy — DECIDED: Komodo builds on this server, GHCR supported
 - **Komodo Builds** (`ccm-daemon`, `ccm-web`) build from the GitHub repo **on this server**, triggered by a GitHub webhook on push to `main`.

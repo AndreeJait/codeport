@@ -17,6 +17,9 @@ node_modules/
 npm-debug.log*
 pnpm-debug.log*
 
+# Spike raw recordings (contain personal data; only sanitized fixtures may be committed)
+/spike/fixtures/
+
 # App data
 /data/
 *.db
