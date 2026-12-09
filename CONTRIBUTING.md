@@ -1,0 +1,26 @@
+# Contributing to Codeport
+
+Thanks for your interest! Codeport is early (design phase); the best way to help right now is to discuss the design in issues.
+
+## Ground rules
+- Read [docs/DESIGN.md](docs/DESIGN.md) and [AGENTS.md](AGENTS.md) first. AGENTS.md rules apply to humans too.
+- For anything bigger than a small fix, **open an issue first** so we agree on the approach.
+- Be kind and constructive.
+
+## Development
+Everything runs in Docker; you don't need Rust or Node installed on your machine.
+Instructions will land with the scaffold (`compose.dev.yml`).
+
+## Pull requests
+1. Fork the repo and create a branch from `master` (`feat/...`, `fix/...`, `docs/...`).
+2. Keep PRs focused; one change per PR.
+3. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages, e.g. `feat(daemon): add session index`.
+4. Add or update tests and docs where relevant.
+5. Do not add `Co-Authored-By` trailers or AI-attribution lines to commits or PR descriptions.
+6. Never commit secrets, `.env` files, or personal paths/usernames; use config with defaults in `.env.example`.
+
+## Security issues
+Please **do not** open a public issue for vulnerabilities; see [SECURITY.md](SECURITY.md).
+
+## License
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).

@@ -1,0 +1,37 @@
+# Env & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Rust
+/daemon/target/
+**/*.rs.bk
+
+# Node / Next.js
+node_modules/
+/web/.next/
+/web/out/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+
+# App data
+/data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Claude Code (local, per-developer)
+.claude/settings.local.json
+.claude/worktrees/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
