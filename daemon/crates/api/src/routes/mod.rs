@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod auth;
 pub mod folders;
+pub mod live;
 pub mod me;
 pub mod sessions;
 pub mod workspaces;
@@ -98,6 +99,7 @@ pub fn api() -> Router<AppState> {
         // Claude sessions
         .route("/sessions/{sid}", get(sessions::get))
         .route("/sessions/{sid}/messages", get(sessions::history))
+        .route("/sessions/{sid}/events", get(live::events))
         .route(
             "/workspaces/{slug}/projects/{project_id}",
             put(folders::assign_project).delete(folders::unassign_project),

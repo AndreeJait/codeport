@@ -1125,3 +1125,203 @@ async fn claude_sessions_list_detail_and_history() {
         (StatusCode::OK, Some(true))
     );
 }
+
+/// One parsed SSE frame: (event, id, data).
+type Frame = (String, Option<String>, Value);
+
+/// Read SSE frames from `path` until `stop` says so (or 10 s pass).
+async fn sse(
+    router: &Router,
+    cookie: &str,
+    path: &str,
+    last_id: Option<&str>,
+    stop: impl Fn(&[Frame]) -> bool,
+) -> (StatusCode, Vec<Frame>) {
+    let mut req = Request::builder()
+        .uri(path)
+        .header("x-forwarded-host", "localhost:3000")
+        .header(header::COOKIE, cookie);
+    if let Some(id) = last_id {
+        req = req.header("last-event-id", id);
+    }
+    let res = router
+        .clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let mut frames: Vec<Frame> = Vec::new();
+    if status != StatusCode::OK {
+        return (status, frames);
+    }
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut body = res.into_body();
+    let mut buf = String::new();
+    let read = async {
+        while let Some(frame) = body.frame().await {
+            let Ok(data) = frame.unwrap().into_data() else {
+                continue;
+            };
+            buf.push_str(std::str::from_utf8(&data).unwrap());
+            while let Some(end) = buf.find("\n\n") {
+                let block: String = buf.drain(..end + 2).collect();
+                let (mut ev, mut id, mut data) = (String::new(), None, String::new());
+                for line in block.lines() {
+                    if let Some(v) = line.strip_prefix("event: ") {
+                        ev = v.into();
+                    } else if let Some(v) = line.strip_prefix("id: ") {
+                        id = Some(v.to_owned());
+                    } else if let Some(v) = line.strip_prefix("data: ") {
+                        data.push_str(v);
+                    }
+                }
+                if ev.is_empty() {
+                    continue; // keep-alive or retry hint
+                }
+                frames.push((ev, id, serde_json::from_str(&data).unwrap_or(Value::Null)));
+                if stop(&frames) {
+                    return;
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+        .await
+        .expect("SSE frames in time");
+    (status, frames)
+}
+
+#[tokio::test]
+async fn live_session_event_stream() {
+    use codeport_claude::protocol::Launch;
+    use codeport_daemon::live::{ManagerConfig, SessionManager, StartSpec};
+    const SID: &str = "33333333-3333-4333-8333-333333333333";
+
+    let claude = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let cwd = project.path().to_str().unwrap().to_owned();
+    let mut e = env_with(
+        &[("CLAUDE_CONFIG_DIR", claude.path().to_str().unwrap())],
+        LimitConfig {
+            auth_per_minute: 1000,
+            api_per_minute: 10_000,
+        },
+    )
+    .await;
+    // Swap in the fake CLI.
+    let script = claude.path().join("fake-claude.sh");
+    std::fs::write(&script, include_str!("fake_claude.sh")).unwrap();
+    e.state.live = std::sync::Arc::new(SessionManager::new(
+        ManagerConfig {
+            program: "/bin/sh".into(),
+            args_prefix: vec![script.to_string_lossy().into_owned()],
+            ..ManagerConfig::default()
+        },
+        e.state.indexer.clone(),
+    ));
+    e.router = app(e.state.clone());
+
+    let store = &e.state.store;
+    let root = store.create_root("/", "").await.unwrap();
+    let p = store.create_project(root.id, &cwd, "proj").await.unwrap();
+    let ws = store.create_workspace("Team", "team").await.unwrap();
+    store.assign_project(ws.id, p.id).await.unwrap();
+    let slug = claude.path().join("projects/x");
+    std::fs::create_dir_all(&slug).unwrap();
+    let rec = json!({"type": "user", "uuid": "u0", "parentUuid": null, "sessionId": SID, "cwd": cwd,
+                     "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "user", "content": "hi"}});
+    std::fs::write(slug.join(format!("{SID}.jsonl")), rec.to_string()).unwrap();
+    e.state.indexer.as_ref().unwrap().scan().await.unwrap();
+
+    let (viewer, viewer_id) = e.signed_in("vera", false).await;
+    let (stranger, _) = e.signed_in("sam", false).await;
+    store
+        .set_member(ws.id, viewer_id, Role::Viewer)
+        .await
+        .unwrap();
+    let vc = viewer.cookie.clone().unwrap();
+    let path = format!("/api/sessions/{SID}/events");
+
+    // Not running: one offline state, then the stream ends.
+    let (s, f) = sse(&e.router, &vc, &path, None, |_| false).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(
+        (f.len(), f[0].0.as_str(), &f[0].2["alive"]),
+        (1, "state", &json!(false))
+    );
+
+    let live = e
+        .state
+        .live
+        .start(StartSpec {
+            launch: Launch {
+                session_id: SID.into(),
+                resume: true,
+                permission_mode: "acceptEdits".into(),
+                ..Launch::default()
+            },
+            cwd: project.path().to_owned(),
+            workspace_id: ws.id,
+            user_id: viewer_id,
+        })
+        .unwrap();
+
+    // Running: state snapshot first, then live events of a turn.
+    let router = e.router.clone();
+    let (vc2, path2) = (vc.clone(), path.clone());
+    let watcher = tokio::spawn(async move {
+        sse(&router, &vc2, &path2, None, |f| {
+            f.iter()
+                .any(|(ev, _, d)| ev == "live" && d["data"]["type"] == "result")
+        })
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    live.send_prompt(viewer_id, "hello").unwrap();
+    let (_, frames) = watcher.await.unwrap();
+    assert_eq!(frames[0].0, "state");
+    assert_eq!(frames[0].2["alive"], true);
+    let gen_ = live.generation.clone();
+    assert!(
+        frames
+            .iter()
+            .all(|(_, id, _)| id.as_ref().is_none_or(|i| i.starts_with(&gen_)))
+    );
+    assert!(
+        frames
+            .iter()
+            .any(|(ev, _, d)| ev == "live" && d["kind"] == "prompt" && d["text"] == "hello")
+    );
+
+    // Reconnect from the second-to-last event: exactly the last one again.
+    let ids: Vec<&String> = frames
+        .iter()
+        .filter_map(|(ev, id, _)| (ev == "live").then_some(id.as_ref()).flatten())
+        .collect();
+    let before_last = ids[ids.len() - 2].clone();
+    let last_seq = frames.last().unwrap().2["seq"].clone();
+    let (_, again) = sse(&e.router, &vc, &path, Some(&before_last), |f| f.len() >= 2).await;
+    assert_eq!(again[0].0, "state");
+    assert_eq!(
+        (again[1].0.as_str(), &again[1].2["seq"]),
+        ("live", &last_seq)
+    );
+    // An id from another process means "reload": reset first.
+    let (_, stale) = sse(&e.router, &vc, &path, Some("old:5"), |f| f.len() >= 2).await;
+    assert_eq!(
+        (stale[0].0.as_str(), stale[1].0.as_str()),
+        ("reset", "state")
+    );
+
+    // Others can't listen.
+    let (s, _) = sse(
+        &e.router,
+        stranger.cookie.as_ref().unwrap(),
+        &path,
+        None,
+        |_| true,
+    )
+    .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    live.stop();
+}

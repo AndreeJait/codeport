@@ -135,6 +135,9 @@ struct Inner {
 /// A running `claude` process.
 pub struct LiveSession {
     pub id: String,
+    /// Changes with every process, so event ids from an earlier process
+    /// (`<generation>:<seq>`) are recognized as stale.
+    pub generation: String,
     pub cwd: PathBuf,
     pub workspace_id: i64,
     pub started_by: i64,
@@ -235,6 +238,28 @@ impl LiveSession {
         Subscription {
             backlog,
             complete,
+            rx,
+        }
+    }
+
+    /// For a client that just loaded the history: the state plus the events
+    /// of the turn in progress (completed messages are in the transcript).
+    pub fn subscribe_current_turn(&self) -> Subscription {
+        let inner = self.lock();
+        let rx = self.events.subscribe();
+        let backlog = if inner.busy {
+            let from = inner
+                .ring
+                .iter()
+                .rposition(|e| matches!(e.body, EventBody::Prompt { .. }))
+                .unwrap_or(0);
+            inner.ring.iter().skip(from).cloned().collect()
+        } else {
+            Vec::new()
+        };
+        Subscription {
+            backlog,
+            complete: true,
             rx,
         }
     }
@@ -419,6 +444,7 @@ impl SessionManager {
         let (events, _) = broadcast::channel(1024);
         let session = Arc::new(LiveSession {
             id: spec.launch.session_id.clone(),
+            generation: uuid::Uuid::new_v4().simple().to_string()[..12].to_owned(),
             cwd: spec.cwd,
             workspace_id: spec.workspace_id,
             started_by: spec.user_id,
@@ -641,36 +667,7 @@ mod tests {
     use super::*;
 
     /// A stand-in for `claude` that speaks just enough stream-json.
-    const FAKE: &str = r#"#!/bin/sh
-sid=""
-while [ $# -gt 0 ]; do
-  case "$1" in --session-id|--resume) sid="$2"; shift;; esac
-  shift
-done
-echo "fake claude ready" >&2
-while IFS= read -r line; do
-  case "$line" in
-    *'"subtype":"initialize"'*)
-      echo '{"type":"control_response","response":{"subtype":"success","request_id":"init"}}';;
-    *'"type":"user"'*)
-      echo '{"type":"user","uuid":"echo-1","message":{"role":"user","content":"x"}}'
-      echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$sid\",\"model\":\"fake-model\"}"
-      case "$line" in
-        *ask-permission*)
-          echo '{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"rm x"}}}';;
-        *hang*) ;;
-        *)
-          echo 'not json'
-          echo '{"type":"assistant","message":{"content":[{"type":"text","text":"hi"}]}}'
-          echo '{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.01}';;
-      esac;;
-    *'"type":"control_response"'*)
-      echo '{"type":"result","subtype":"success","is_error":false}';;
-    *'"subtype":"interrupt"'*)
-      echo '{"type":"result","subtype":"error_during_execution","is_error":true}';;
-  esac
-done
-"#;
+    const FAKE: &str = include_str!("../tests/fake_claude.sh");
 
     /// Run the fake through `sh`: executing a just-written file races with
     /// forks in parallel tests ("Text file busy").
@@ -755,6 +752,10 @@ done
         );
         let tail = s.subscribe(Some(seqs[seqs.len() - 2]));
         assert_eq!(tail.backlog.len(), 1);
+        assert!(
+            s.subscribe_current_turn().backlog.is_empty(),
+            "turn finished"
+        );
 
         s.stop();
         let mut rx = sub.rx;
