@@ -75,3 +75,22 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/codeport-entrypoint"]
 CMD ["codeport-daemon"]
+
+# ---------- dev (compose.dev.yml) ----------
+# Runtime image + Rust toolchain + watchexec for hot reload. Not for production.
+FROM runtime AS dev
+ARG RUST_TOOLCHAIN=stable
+ENV RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo
+RUN set -eux; \
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+      --default-toolchain "${RUST_TOOLCHAIN}" --component rustfmt,clippy; \
+    /usr/local/cargo/bin/cargo install --locked watchexec-cli; \
+    rm -rf /usr/local/cargo/registry /usr/local/cargo/git; \
+    chmod -R a+rX /usr/local/rustup /usr/local/cargo
+# Per-user cargo cache and target dir live on the tools volume (writable by PUID).
+ENV PATH=/usr/local/cargo/bin:${PATH} \
+    CARGO_HOME=/var/lib/codeport/tools/dev/cargo \
+    CARGO_TARGET_DIR=/var/lib/codeport/tools/dev/target
+WORKDIR /work
+CMD ["watchexec", "--restart", "--exts", "rs,toml", "--watch", "/work", "--", "cargo", "run", "--locked", "-p", "codeport-daemon"]

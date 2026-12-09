@@ -27,7 +27,14 @@ scripts/node.sh pnpm build
 ```
 Config env var: `CODEPORT_DAEMON_URL` (default `http://daemon:8787`), read at request time.
 
-The full dev loop (`compose.dev.yml`) lands with the rest of the scaffold.
+**Full dev loop (hot reload for both):**
+```sh
+cp .env.example .env        # set PUID, PGID, HOST_HOME (id -u; id -g; echo $HOME)
+docker compose -f compose.dev.yml up --build
+```
+- Web: http://127.0.0.1:3000 (`next dev`), daemon recompiles and restarts on `.rs`/`.toml` changes (watchexec).
+- The first daemon build takes a few minutes; the cargo cache persists in the `dev-tools` volume.
+- `docker compose -f compose.dev.yml down` keeps caches; add `-v` to wipe them.
 
 ## Pull requests
 1. Fork the repo and create a branch from `master` (`feat/...`, `fix/...`, `docs/...`).
