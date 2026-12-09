@@ -1,6 +1,19 @@
 //! Codeport's own data in SQLite: users, sessions, workspaces, folder access,
 //! settings and audit log. Claude transcripts are not stored here.
 
+pub mod audit;
+pub mod folders;
+pub mod sessions;
+pub mod settings;
+pub mod users;
+pub mod workspaces;
+
+pub use audit::{AuditEntry, AuditQuery, NewAudit};
+pub use folders::{Project, Root};
+pub use sessions::{AuthSession, NewSession};
+pub use users::{NewUser, User};
+pub use workspaces::{Member, Role, Workspace, WorkspacePatch};
+
 use std::{path::Path, str::FromStr, time::Duration};
 
 use sqlx::{
@@ -21,11 +34,26 @@ pub enum StoreError {
     Db(#[from] sqlx::Error),
     #[error("migration error: {0}")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    /// A unique or foreign-key constraint failed (duplicate name, missing parent).
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("invalid value: {0}")]
+    Invalid(String),
     #[error("i/o error on {path}: {source}")]
     Io {
         path: String,
         source: std::io::Error,
     },
+}
+
+/// Map constraint violations to [`StoreError::Conflict`].
+pub(crate) fn map_conflict(e: sqlx::Error) -> StoreError {
+    if let sqlx::Error::Database(db) = &e
+        && (db.is_unique_violation() || db.is_foreign_key_violation())
+    {
+        return StoreError::Conflict(db.message().to_owned());
+    }
+    StoreError::Db(e)
 }
 
 /// Handle to the database. Cheap to clone.
