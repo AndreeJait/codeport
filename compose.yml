@@ -10,6 +10,7 @@ services:
     build:
       context: .
       dockerfile: docker/daemon.Dockerfile
+      target: runtime
       args:
         CLAUDE_VERSION: ${CLAUDE_VERSION:-2.1.340}
         APT_EXTRA: ${APT_EXTRA:-}
@@ -30,8 +31,8 @@ services:
       - ${HOST_HOME}/.claude:${HOST_HOME}/.claude
       # Folders Claude may work in, at the same absolute path. The in-app allowlist narrows this further.
       - ${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}:${CODEPORT_PROJECTS_ROOT:-${HOST_HOME}/workspace}
-      - data:/var/lib/codeport/data
-      - tools:/var/lib/codeport/tools
+      # Codeport's own files (data/ = SQLite, tools/ = toolchains), in the host user's home by default.
+      - ${CODEPORT_HOME:-${HOST_HOME}/.codeport}:/var/lib/codeport
     tmpfs:
       # Keep container PIDs out of the host's Claude session registry.
       - ${HOST_HOME}/.claude/sessions:uid=${PUID:-1000},gid=${PGID:-1000},mode=0700
@@ -59,7 +60,3 @@ services:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
       - web
-
-volumes:
-  data:
-  tools:

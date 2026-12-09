@@ -14,8 +14,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release --locked -p codeport-daemon \
  && install -D -m 0755 target/release/codeport-daemon /out/codeport-daemon
 
-# ---------- runtime ----------
-FROM ubuntu:${UBUNTU_VERSION} AS runtime
+# ---------- base: OS + tools + entrypoint (shared by dev and runtime) ----------
+FROM ubuntu:${UBUNTU_VERSION} AS base
 
 # Pinned tool versions (override with --build-arg).
 ARG CLAUDE_VERSION=2.1.340
@@ -51,7 +51,6 @@ RUN set -eux; \
     curl -fsSL "${base}/SHASUMS256.txt" | grep " ./${file}\$" | sed "s| ./| /tmp/|" | sha256sum -c -; \
     install -m 0755 /tmp/${file} /usr/local/bin/mise; rm -f /tmp/${file}
 
-COPY --from=build /out/codeport-daemon /usr/local/bin/codeport-daemon
 COPY docker/daemon-entrypoint.sh /usr/local/bin/codeport-entrypoint
 
 ENV CODEPORT_DATA_DIR=/var/lib/codeport/data \
@@ -66,19 +65,14 @@ ENV CODEPORT_DATA_DIR=/var/lib/codeport/data \
     PYTHONUSERBASE=/var/lib/codeport/tools/python \
     PATH=/var/lib/codeport/tools/mise/shims:/var/lib/codeport/tools/npm/bin:/var/lib/codeport/tools/python/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# Persisted by mounting a host folder at /var/lib/codeport (compose: CODEPORT_HOME).
 RUN mkdir -p /var/lib/codeport/data /var/lib/codeport/tools
-VOLUME ["/var/lib/codeport/data", "/var/lib/codeport/tools"]
 EXPOSE 8787
-
-HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8787/healthz || exit 1
-
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/codeport-entrypoint"]
-CMD ["codeport-daemon"]
 
 # ---------- dev (compose.dev.yml) ----------
 # Runtime image + Rust toolchain + watchexec for hot reload. Not for production.
-FROM runtime AS dev
+FROM base AS dev
 ARG RUST_TOOLCHAIN=stable
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo
@@ -94,3 +88,11 @@ ENV PATH=/usr/local/cargo/bin:${PATH} \
     CARGO_TARGET_DIR=/var/lib/codeport/tools/dev/target
 WORKDIR /work
 CMD ["watchexec", "--restart", "--exts", "rs,toml", "--watch", "/work", "--", "cargo", "run", "--locked", "-p", "codeport-daemon"]
+
+# ---------- runtime (default, last stage) ----------
+FROM base AS runtime
+COPY --from=build /out/codeport-daemon /usr/local/bin/codeport-daemon
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD curl -fsS http://127.0.0.1:8787/healthz || exit 1
+
+CMD ["codeport-daemon"]

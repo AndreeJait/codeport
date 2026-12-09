@@ -36,7 +36,13 @@ usermod -d "$HOST_HOME" "$user" >/dev/null 2>&1 || true
 mkdir -p "$HOST_HOME"
 chown "$PUID:$PGID" "$HOST_HOME"
 
-# Volumes: fix ownership on first use.
+# Codeport home (bind-mounted host folder): Docker creates it as root if missing.
+mkdir -p /var/lib/codeport
+if [ "$(stat -c %u /var/lib/codeport)" != "$PUID" ]; then
+  chown "$PUID:$PGID" /var/lib/codeport
+fi
+
+# Data and tools: fix ownership on first use.
 for dir in "${CODEPORT_DATA_DIR:-/var/lib/codeport/data}" "${CODEPORT_TOOLS_DIR:-/var/lib/codeport/tools}"; do
   mkdir -p "$dir"
   if [ "$(stat -c %u "$dir")" != "$PUID" ]; then

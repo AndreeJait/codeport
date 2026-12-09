@@ -29,6 +29,10 @@ services:
     tmpfs:
       - ${HOST_HOME}/.claude/sessions:uid=${PUID:-1000},gid=${PGID:-1000},mode=0700
     healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
       # First compile can take a few minutes.
       start_period: 10m
 
