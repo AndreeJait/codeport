@@ -17,11 +17,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # ---------- base: OS + tools + entrypoint (shared by dev and runtime) ----------
 FROM ubuntu:${UBUNTU_VERSION} AS base
 
-# Pinned tool versions (override with --build-arg).
+# Pinned tool versions (override with --build-arg). CLAUDE_VERSION may also be
+# "latest" or "stable"; Docker caches the result, so pin a version to upgrade.
 ARG CLAUDE_VERSION=2.1.340
 ARG MISE_VERSION=2026.12.5
 # Extra apt packages for your projects, space-separated (e.g. "libpq-dev postgresql-client").
 ARG APT_EXTRA=""
+# Docker CLI + compose plugin, for compose.docker.yml (host Docker access). Off by default.
+ARG DOCKER_CLI=false
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
@@ -36,7 +39,9 @@ RUN apt-get update \
 # Claude Code CLI: same source and checksum check as the official installer.
 RUN set -eux; \
     case "$(uname -m)" in x86_64|amd64) arch=x64 ;; aarch64|arm64) arch=arm64 ;; *) exit 1 ;; esac; \
-    base="https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}"; \
+    root="https://downloads.claude.ai/claude-code-releases"; version="${CLAUDE_VERSION}"; \
+    case "$version" in latest|stable) version="$(curl -fsSL "${root}/${version}")" ;; esac; \
+    base="${root}/${version}"; \
     sum="$(curl -fsSL "${base}/manifest.json" | jq -r ".platforms[\"linux-${arch}\"].checksum")"; \
     curl -fsSL -o /usr/local/bin/claude "${base}/linux-${arch}/claude"; \
     echo "${sum}  /usr/local/bin/claude" | sha256sum -c -; \
@@ -50,6 +55,23 @@ RUN set -eux; \
     curl -fsSL -o /tmp/${file} "${base}/${file}"; \
     curl -fsSL "${base}/SHASUMS256.txt" | grep " ./${file}\$" | sed "s| ./| /tmp/|" | sha256sum -c -; \
     install -m 0755 /tmp/${file} /usr/local/bin/mise; rm -f /tmp/${file}
+
+# GitHub CLI (uses GH_TOKEN), and optionally the Docker CLI, from their apt repos.
+RUN set -eux; \
+    install -d -m 0755 /etc/apt/keyrings; \
+    curl -fsSL -o /etc/apt/keyrings/githubcli.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" \
+      > /etc/apt/sources.list.d/github-cli.list; \
+    pkgs="gh"; \
+    if [ "${DOCKER_CLI}" = "true" ]; then \
+      curl -fsSL -o /etc/apt/keyrings/docker.asc https://download.docker.com/linux/ubuntu/gpg; \
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+        > /etc/apt/sources.list.d/docker.list; \
+      pkgs="$pkgs docker-ce-cli docker-compose-plugin docker-buildx-plugin"; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends $pkgs; \
+    rm -rf /var/lib/apt/lists/*
 
 COPY docker/daemon-entrypoint.sh /usr/local/bin/codeport-entrypoint
 

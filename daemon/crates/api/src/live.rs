@@ -136,6 +136,21 @@ struct Inner {
     reported_cost: f64,
 }
 
+/// Environment variables Claude must not see: Codeport's own settings and
+/// secrets (encryption key, admin password, tunnel token, Access settings).
+/// Everything else (PATH, HOME, git identity, GH_TOKEN, ...) is passed on.
+pub fn hidden_env_keys(keys: impl Iterator<Item = std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    keys.filter(|k| {
+        k.to_str().is_some_and(|k| {
+            k.starts_with("CODEPORT_")
+                || k.starts_with("CF_ACCESS_")
+                || k.starts_with("CLOUDFLARE_")
+                || matches!(k, "PUBLIC_URL" | "TRUST_PROXY" | "ACCESS_MODE")
+        })
+    })
+    .collect()
+}
+
 /// Called when the CLI echoes a stored prompt: (prompt id, transcript uuid).
 pub type EchoHook = Arc<dyn Fn(i64, String) + Send + Sync>;
 
@@ -467,7 +482,11 @@ impl SessionManager {
             return Err(LiveError::Busy(self.cfg.max_live));
         }
 
-        let mut child = Command::new(&self.cfg.program)
+        let mut cmd = Command::new(&self.cfg.program);
+        for key in hidden_env_keys(std::env::vars_os().map(|(k, _)| k)) {
+            cmd.env_remove(key);
+        }
+        let mut child = cmd
             .args(&self.cfg.args_prefix)
             .args(protocol::args(&spec.launch))
             .current_dir(&spec.cwd)
@@ -774,6 +793,34 @@ mod tests {
             sink.lock().unwrap().push((id, uuid))
         }));
         (m, echoes)
+    }
+
+    #[test]
+    fn hides_codeport_secrets_from_claude() {
+        let keys = [
+            "PATH",
+            "HOME",
+            "CODEPORT_SECRET_KEY",
+            "CODEPORT_ADMIN_PASSWORD",
+            "CF_ACCESS_AUD",
+            "CLOUDFLARE_TUNNEL_TOKEN",
+            "PUBLIC_URL",
+            "GH_TOKEN",
+            "GIT_AUTHOR_NAME",
+            "CLAUDE_CONFIG_DIR",
+        ];
+        let hidden = hidden_env_keys(keys.iter().map(std::ffi::OsString::from));
+        let hidden: Vec<_> = hidden.iter().map(|k| k.to_str().unwrap()).collect();
+        assert_eq!(
+            hidden,
+            [
+                "CODEPORT_SECRET_KEY",
+                "CODEPORT_ADMIN_PASSWORD",
+                "CF_ACCESS_AUD",
+                "CLOUDFLARE_TUNNEL_TOKEN",
+                "PUBLIC_URL"
+            ]
+        );
     }
 
     fn spec(dir: &std::path::Path, id: &str) -> StartSpec {
