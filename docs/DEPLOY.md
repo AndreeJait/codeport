@@ -23,6 +23,7 @@ Copy `.env.example` to `.env` (or put the same keys in Komodo's *Environment*):
 | `PUBLIC_URL` | `https://codeport.example.com` | Required for `public` |
 | `CODEPORT_WEB_BIND` / `CODEPORT_WEB_PORT` | `127.0.0.1` / `3000` | Host bind of the web UI. Use `0.0.0.0` for LAN access |
 | `COMPOSE_PROFILES` | `tunnel` | Enables the `cloudflared` service |
+| `CODEPORT_SHARED_NETWORK` | `proxy` | Existing Docker network to attach the web UI to, with `compose.shared-network.yml` (an existing tunnel connector or reverse proxy, §5) |
 | `CLOUDFLARE_TUNNEL_TOKEN` | (secret) | From Cloudflare Zero Trust |
 | `CODEPORT_IMAGE_PREFIX` / `CODEPORT_TAG` | `codeport` / `latest` | Local images, or `ghcr.io/<owner>/codeport` |
 | `CLAUDE_VERSION`, `APT_EXTRA` | `2.1.340`, `postgresql-client` | Daemon build args |
@@ -114,6 +115,14 @@ Field names follow the Komodo v2 docs. Check them against your Komodo version be
 4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`. With Access in place, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's *Audience tag*) so the daemon rejects any request that did not pass Access.
 
 > Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
+
+### Using a `cloudflared` (or reverse proxy) you already run
+If a tunnel connector already runs on the host in its own Docker network, attach Codeport's web container to that network instead of starting a second connector:
+
+1. Add `compose.shared-network.yml` to the stack: `docker compose -f compose.yml -f compose.shared-network.yml up -d` (in Komodo: *File paths* `compose.yml`, `compose.shared-network.yml`).
+2. Set `CODEPORT_SHARED_NETWORK` to the existing network's name (`docker network ls`; `docker inspect cloudflared` shows which one the connector uses). Leave `COMPOSE_PROFILES` unset so the bundled `cloudflared` doesn't start.
+3. In the existing tunnel, add a public hostname → service `http://codeport-web:3000`. Use the `codeport-web` alias, not `web`: other stacks on a shared network may also have a service called `web`.
+4. Set `ACCESS_MODE=public` and `PUBLIC_URL` as in step 3 above. Only the web container joins the shared network, and it no longer publishes a port on the host (`CODEPORT_WEB_BIND`/`CODEPORT_WEB_PORT` are ignored): the proxy reaches it over the network. The daemon stays on Codeport's private network.
 
 ## 6. Security checklist
 - [ ] The daemon has **no** published port (default).
