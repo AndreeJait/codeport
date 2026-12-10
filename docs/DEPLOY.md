@@ -125,6 +125,13 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 4. Set `ACCESS_MODE=public` and `PUBLIC_URL` as in step 3 above. Only the web container joins the shared network, and it no longer publishes a port on the host (`CODEPORT_WEB_BIND`/`CODEPORT_WEB_PORT` are ignored): the proxy reaches it over the network. The daemon stays on Codeport's private network.
 
 ## 6. Security checklist
+**Trust model.** Claude runs commands as the container user (`PUID`), and its shell is not limited to the project folder. Anyone who can approve a permission prompt (editors and owners), or who starts a session in `auto`/`bypassPermissions` mode, can have it run any command that user can. That includes:
+- reading or changing Codeport's own database and `secret.key`, for example to make themselves an admin;
+- reading `~/.claude` (Claude credentials) and `GH_TOKEN`;
+- anything mounted into the container.
+
+Give the **editor** role only to people you would give a shell on the server. Viewers cannot run anything: they only read sessions, files (no secret-looking files) and diffs.
+
 - [ ] The daemon has **no** published port (default).
 - [ ] `ACCESS_MODE=public` behind the tunnel, with 2FA for all users (enforced in public mode).
 - [ ] `CODEPORT_ADMIN_PASSWORD` removed from the environment after the first start.

@@ -98,7 +98,7 @@ impl Store {
             },
         );
         let since = now() - q.days.clamp(1, 3650) * 86_400;
-        Ok(sqlx::query_as(&sql)
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
             .bind(since)
             .bind(q.workspace_id)
             .fetch_all(self.pool())

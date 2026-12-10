@@ -227,12 +227,12 @@ impl Store {
         &self,
         session_id: &str,
     ) -> Result<Option<ClaudeSession>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM {FROM} WHERE s.session_id = ?"))
-                .bind(session_id)
-                .fetch_optional(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM {FROM} WHERE s.session_id = ?"
+        )))
+        .bind(session_id)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     /// Sessions whose `cwd` is inside one of the workspace's projects, most
@@ -244,7 +244,7 @@ impl Store {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<WorkspaceSession>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS}, p.id AS project_id, p.name AS project_name, \
                MAX(length(p.path)) AS _depth \
              FROM {FROM} \
@@ -254,7 +254,7 @@ impl Store {
              GROUP BY s.session_id \
              ORDER BY s.last_activity DESC, s.session_id \
              LIMIT ? OFFSET ?"
-        ))
+        )))
         .bind(workspace_id)
         .bind(project_id)
         .bind(project_id)
@@ -266,12 +266,12 @@ impl Store {
 
     /// Workspaces (id, project id) through which `cwd` is reachable.
     pub async fn workspaces_for_cwd(&self, cwd: &str) -> Result<Vec<(i64, i64)>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT wp.workspace_id, p.id FROM projects p {ROOT_ENABLED} \
              JOIN workspace_projects wp ON wp.project_id = p.id \
              JOIN (SELECT ? AS cwd) s ON {IN_PROJECT} \
              ORDER BY length(p.path) DESC"
-        ))
+        )))
         .bind(cwd)
         .fetch_all(self.pool())
         .await?)

@@ -84,17 +84,17 @@ impl Store {
     }
 
     pub async fn list_projects(&self) -> Result<Vec<Project>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROJECT_COLS} FROM projects p ORDER BY p.path"
-        ))
+        )))
         .fetch_all(self.pool())
         .await?)
     }
 
     pub async fn project_by_id(&self, id: i64) -> Result<Option<Project>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROJECT_COLS} FROM projects p WHERE p.id = ?"
-        ))
+        )))
         .bind(id)
         .fetch_optional(self.pool())
         .await?)
@@ -129,12 +129,12 @@ impl Store {
 
     /// Projects assigned to a workspace (only those under enabled roots).
     pub async fn workspace_projects(&self, workspace_id: i64) -> Result<Vec<Project>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {PROJECT_COLS} FROM projects p \
              JOIN workspace_projects wp ON wp.project_id = p.id \
              JOIN allowed_roots r ON r.id = p.root_id \
              WHERE wp.workspace_id = ? AND r.enabled = 1 ORDER BY p.name"
-        ))
+        )))
         .bind(workspace_id)
         .fetch_all(self.pool())
         .await?)
@@ -174,13 +174,13 @@ impl Store {
 
     /// Every project a user can reach through their workspaces (enabled roots only).
     pub async fn user_projects(&self, user_id: i64) -> Result<Vec<Project>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT DISTINCT {PROJECT_COLS} FROM projects p \
              JOIN workspace_projects wp ON wp.project_id = p.id \
              JOIN workspace_members m ON m.workspace_id = wp.workspace_id \
              JOIN allowed_roots r ON r.id = p.root_id \
              WHERE m.user_id = ? AND r.enabled = 1 ORDER BY p.path"
-        ))
+        )))
         .bind(user_id)
         .fetch_all(self.pool())
         .await?)

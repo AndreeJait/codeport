@@ -54,7 +54,10 @@ fn is_mutating(m: &Method) -> bool {
 /// the request was sent to (forwarded by the web proxy). Requests without
 /// `Origin` come from non-browser clients and cannot carry a victim's cookies
 /// cross-site; `Sec-Fetch-Site` still rejects cross-site ones.
-pub fn origin_allowed(public_origin: Option<&str>, headers: &HeaderMap) -> bool {
+///
+/// With `strict` (public mode) only `PUBLIC_URL` is accepted: the request host
+/// is not compared, so no other hostname that reaches the server can pass.
+pub fn origin_allowed(public_origin: Option<&str>, strict: bool, headers: &HeaderMap) -> bool {
     let get = |n: &str| headers.get(n).and_then(|v| v.to_str().ok());
     match get("origin") {
         Some("null") => false,
@@ -62,6 +65,9 @@ pub fn origin_allowed(public_origin: Option<&str>, headers: &HeaderMap) -> bool 
             let origin = origin.trim_end_matches('/').to_ascii_lowercase();
             if public_origin.is_some_and(|p| p == origin) {
                 return true;
+            }
+            if strict {
+                return false;
             }
             let host = get("x-forwarded-host")
                 .filter(|h| !h.is_empty())
@@ -103,7 +109,11 @@ pub async fn api_guard(State(state): State<AppState>, mut req: Request, next: Ne
     }
 
     if is_mutating(req.method())
-        && !origin_allowed(state.config.public_origin.as_deref(), req.headers())
+        && !origin_allowed(
+            state.config.public_origin.as_deref(),
+            state.config.access_mode == crate::config::AccessMode::Public,
+            req.headers(),
+        )
     {
         tracing::warn!(ip, origin = ?req.headers().get("origin"), "rejected cross-origin request");
         return with_headers(
@@ -184,6 +194,7 @@ mod tests {
         // Same host as the request.
         assert!(origin_allowed(
             None,
+            false,
             &headers(&[
                 ("origin", "http://localhost:3000"),
                 ("x-forwarded-host", "localhost:3000")
@@ -192,6 +203,7 @@ mod tests {
         // PUBLIC_URL.
         assert!(origin_allowed(
             public,
+            false,
             &headers(&[
                 ("origin", "https://codeport.example.com"),
                 ("x-forwarded-host", "web:3000")
@@ -200,6 +212,7 @@ mod tests {
         // Another site.
         assert!(!origin_allowed(
             public,
+            false,
             &headers(&[
                 ("origin", "https://evil.example"),
                 ("x-forwarded-host", "codeport.example.com")
@@ -207,17 +220,39 @@ mod tests {
         ));
         assert!(!origin_allowed(
             None,
+            false,
             &headers(&[("origin", "null"), ("host", "x")])
         ));
         // No Origin: non-browser client unless the browser says cross-site.
-        assert!(origin_allowed(None, &headers(&[])));
+        assert!(origin_allowed(None, false, &headers(&[])));
         assert!(!origin_allowed(
             None,
+            false,
             &headers(&[("sec-fetch-site", "cross-site")])
         ));
         assert!(origin_allowed(
             None,
+            false,
             &headers(&[("sec-fetch-site", "same-origin")])
+        ));
+        // Public mode: only PUBLIC_URL, even when the host matches.
+        assert!(origin_allowed(
+            public,
+            true,
+            &headers(&[("origin", "https://codeport.example.com")])
+        ));
+        assert!(!origin_allowed(
+            public,
+            true,
+            &headers(&[
+                ("origin", "http://10.0.0.5:3000"),
+                ("x-forwarded-host", "10.0.0.5:3000")
+            ])
+        ));
+        assert!(!origin_allowed(
+            public,
+            true,
+            &headers(&[("sec-fetch-site", "cross-site")])
         ));
     }
 }

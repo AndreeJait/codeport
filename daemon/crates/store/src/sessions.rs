@@ -40,10 +40,10 @@ pub struct NewSession<'a> {
 impl Store {
     pub async fn create_session(&self, s: &NewSession<'_>) -> Result<AuthSession, StoreError> {
         let t = now();
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO auth_sessions (user_id, token_hash, mfa_pending, ip, user_agent, \
              created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {COLS}"
-        ))
+        )))
         .bind(s.user_id)
         .bind(s.token_hash)
         .bind(s.mfa_pending)
@@ -63,9 +63,9 @@ impl Store {
         &self,
         hash: &[u8],
     ) -> Result<Option<AuthSession>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM auth_sessions WHERE token_hash = ?"
-        ))
+        )))
         .bind(hash)
         .fetch_optional(self.pool())
         .await?)
@@ -129,11 +129,11 @@ impl Store {
         idle_secs: i64,
     ) -> Result<Vec<AuthSession>, StoreError> {
         let t = now();
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM auth_sessions WHERE user_id = ? AND revoked_at IS NULL \
              AND mfa_pending = 0 AND expires_at > ? AND last_seen_at + ? > ? \
              ORDER BY last_seen_at DESC"
-        ))
+        )))
         .bind(user_id)
         .bind(t)
         .bind(idle_secs)
