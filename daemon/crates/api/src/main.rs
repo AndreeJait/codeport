@@ -16,6 +16,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::from_env()?;
     match cli.command {
         None | Some(Command::Serve) => serve(config).await,
+        Some(Command::Backup { to }) => {
+            init_tracing(LogFormat::Pretty, "warn");
+            let store = Store::open(&config.data_dir).await?;
+            let result = match to {
+                Some(path) => store
+                    .backup_to(&path)
+                    .await
+                    .map(|()| path)
+                    .map_err(|e| e.to_string()),
+                None => {
+                    let keep = usize::try_from(config.backup_keep).unwrap_or(7);
+                    codeport_daemon::backup::create(&store, &config.data_dir, keep).await
+                }
+            };
+            store.close().await;
+            match result {
+                Ok(path) => {
+                    println!("{}", path.display());
+                    Ok(())
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some(Command::Admin { command }) => {
             init_tracing(LogFormat::Pretty, "warn");
             let store = Store::open(&config.data_dir).await?;
@@ -63,6 +89,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         LimitConfig::default(),
     );
     codeport_daemon::spawn_housekeeping(state.clone());
+    codeport_daemon::backup::spawn(
+        store.clone(),
+        config.data_dir.clone(),
+        config.backup_interval_hours.unsigned_abs(),
+        usize::try_from(config.backup_keep).unwrap_or(7),
+    );
     state.live.clone().spawn_reaper();
     codeport_daemon::tasks::spawn(state.clone());
     if let Some(indexer) = state.indexer.clone() {

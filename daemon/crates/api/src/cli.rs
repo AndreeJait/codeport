@@ -17,6 +17,13 @@ pub struct Cli {
 pub enum Command {
     /// Run the HTTP daemon (default).
     Serve,
+    /// Write a database backup now (works while the daemon runs). Without
+    /// --to it goes to `<data dir>/backups` and old backups are pruned.
+    Backup {
+        /// Write the backup to this file instead (it must not exist).
+        #[arg(long)]
+        to: Option<std::path::PathBuf>,
+    },
     /// Manage accounts directly in the database (works while the daemon runs).
     Admin {
         #[command(subcommand)]
