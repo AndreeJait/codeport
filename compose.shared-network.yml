@@ -1,6 +1,7 @@
 # Optional: also attach the web UI to a Docker network you already run a
 # reverse proxy or Cloudflare Tunnel connector on, instead of starting the
-# bundled `cloudflared` service. The daemon stays on Codeport's private network.
+# bundled `cloudflared` service. The web UI then gets no host port, and the
+# daemon stays on Codeport's private network.
 #
 #   docker compose -f compose.yml -f compose.shared-network.yml up -d
 #
@@ -8,6 +9,8 @@
 # (e.g. a Cloudflare Tunnel public hostname) at http://codeport-web:3000.
 services:
   web:
+    # Reached only through the shared network: no port on the host.
+    ports: !reset []
     networks:
       default: {}
       shared:
