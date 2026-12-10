@@ -32,6 +32,9 @@ COMPOSE_PROFILES = tunnel
 CLOUDFLARE_TUNNEL_TOKEN = [[CLOUDFLARE_TUNNEL_TOKEN]]
 CLAUDE_VERSION = 2.1.340
 APT_EXTRA =
+# Already running cloudflared in a Docker network? Instead of the two tunnel lines above,
+# set file_paths = ["compose.yml", "compose.shared-network.yml"] and:
+# CODEPORT_SHARED_NETWORK = <network>
 """
 
 ## Option B: Komodo Builds pushing to GHCR (uncomment; then set run_build = false,
