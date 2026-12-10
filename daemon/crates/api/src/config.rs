@@ -91,6 +91,10 @@ pub struct Config {
     pub max_live_sessions: i64,
     /// Stop an idle `claude` process after this long (`CODEPORT_CLAUDE_IDLE_MINUTES`, default 15).
     pub claude_idle_minutes: i64,
+    /// Hours between database backups (`CODEPORT_BACKUP_INTERVAL_HOURS`, default 24; 0 = off).
+    pub backup_interval_hours: i64,
+    /// Backups kept in `<data dir>/backups` (`CODEPORT_BACKUP_KEEP`, default 7).
+    pub backup_keep: i64,
 }
 
 impl fmt::Debug for Config {
@@ -283,6 +287,11 @@ impl Config {
                 get("CODEPORT_CLAUDE_IDLE_MINUTES"),
                 15,
             )?,
+            backup_interval_hours: match get("CODEPORT_BACKUP_INTERVAL_HOURS") {
+                Some(v) if v.trim() == "0" => 0,
+                v => positive("CODEPORT_BACKUP_INTERVAL_HOURS", v, 24)?,
+            },
+            backup_keep: positive("CODEPORT_BACKUP_KEEP", get("CODEPORT_BACKUP_KEEP"), 7)?,
         })
     }
 
@@ -329,6 +338,19 @@ mod tests {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         Config::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn backup_settings() {
+        let c = load(&[]).unwrap();
+        assert_eq!((c.backup_interval_hours, c.backup_keep), (24, 7));
+        let c = load(&[
+            ("CODEPORT_BACKUP_INTERVAL_HOURS", "0"),
+            ("CODEPORT_BACKUP_KEEP", "30"),
+        ])
+        .unwrap();
+        assert_eq!((c.backup_interval_hours, c.backup_keep), (0, 30));
+        assert!(load(&[("CODEPORT_BACKUP_INTERVAL_HOURS", "-1")]).is_err());
     }
 
     #[test]

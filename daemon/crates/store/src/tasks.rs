@@ -89,10 +89,12 @@ impl Store {
     }
 
     pub async fn task(&self, id: i64) -> Result<Option<Task>, StoreError> {
-        Ok(sqlx::query_as(&format!("{SELECT} WHERE t.id = ?"))
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?)
+        Ok(
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} WHERE t.id = ?")))
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
     }
 
     /// Tasks of a workspace, newest first. `status` filters when given.
@@ -103,10 +105,10 @@ impl Store {
         limit: i64,
         offset: i64,
     ) -> Result<Vec<Task>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT} WHERE t.workspace_id = ?1 AND (?2 IS NULL OR t.status = ?2) \
              ORDER BY t.id DESC LIMIT ?3 OFFSET ?4"
-        ))
+        )))
         .bind(workspace_id)
         .bind(status)
         .bind(limit)
@@ -117,9 +119,9 @@ impl Store {
 
     /// Queued tasks, oldest first.
     pub async fn queued_tasks(&self) -> Result<Vec<Task>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT} WHERE t.status = 'queued' ORDER BY t.id LIMIT 200"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?)
     }
@@ -201,10 +203,10 @@ impl Store {
         user_id: i64,
         since: i64,
     ) -> Result<Vec<Task>, StoreError> {
-        Ok(sqlx::query_as(&format!(
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "{SELECT} WHERE t.created_by = ? AND t.finished_at > ? \
              ORDER BY t.finished_at LIMIT 50"
-        ))
+        )))
         .bind(user_id)
         .bind(since)
         .fetch_all(&self.pool)

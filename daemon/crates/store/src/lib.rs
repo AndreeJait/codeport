@@ -110,6 +110,34 @@ impl Store {
         Ok(())
     }
 
+    /// Write a consistent copy of the whole database to `dest`, which must not
+    /// exist yet, while the daemon keeps running (`VACUUM INTO`). The copy is
+    /// owner-only, like the database itself.
+    pub async fn backup_to(&self, dest: &Path) -> Result<(), StoreError> {
+        let io = |source| StoreError::Io {
+            path: dest.display().to_string(),
+            source,
+        };
+        let d = dest.to_str().ok_or_else(|| {
+            io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "path is not UTF-8",
+            ))
+        })?;
+        sqlx::query("VACUUM INTO ?")
+            .bind(d)
+            .execute(&self.pool)
+            .await?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::set_permissions(dest, std::fs::Permissions::from_mode(0o600))
+                .await
+                .map_err(io)?;
+        }
+        Ok(())
+    }
+
     /// Flush and close all connections.
     pub async fn close(&self) {
         self.pool.close().await;

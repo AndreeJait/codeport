@@ -31,6 +31,24 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
 
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - name: cargo audit (exceptions in daemon/.cargo/audit.toml)
+        working-directory: daemon
+        run: cargo audit
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: web/package.json
+      - name: pnpm audit (production dependencies)
+        working-directory: web
+        run: pnpm audit --prod
+
   web:
     name: Web (lint, typecheck, build)
     runs-on: ubuntu-latest

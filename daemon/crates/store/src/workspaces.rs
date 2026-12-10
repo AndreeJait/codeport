@@ -104,10 +104,10 @@ pub const PERMISSION_MODES: &[&str] = &["default", "acceptEdits", "plan", "bypas
 impl Store {
     pub async fn create_workspace(&self, name: &str, slug: &str) -> Result<Workspace, StoreError> {
         let t = now();
-        sqlx::query_as(&format!(
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "INSERT INTO workspaces (name, slug, created_at, updated_at) VALUES (?, ?, ?, ?) \
              RETURNING {COLS}"
-        ))
+        )))
         .bind(name)
         .bind(slug)
         .bind(t)
@@ -118,29 +118,29 @@ impl Store {
     }
 
     pub async fn workspace_by_slug(&self, slug: &str) -> Result<Option<Workspace>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM workspaces WHERE slug = ?"))
-                .bind(slug)
-                .fetch_optional(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM workspaces WHERE slug = ?"
+        )))
+        .bind(slug)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     pub async fn workspace_by_id(&self, id: i64) -> Result<Option<Workspace>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM workspaces WHERE id = ?"))
-                .bind(id)
-                .fetch_optional(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM workspaces WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     pub async fn list_workspaces(&self) -> Result<Vec<Workspace>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM workspaces ORDER BY name"))
-                .fetch_all(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM workspaces ORDER BY name"
+        )))
+        .fetch_all(self.pool())
+        .await?)
     }
 
     /// Workspaces a user belongs to, with their role.

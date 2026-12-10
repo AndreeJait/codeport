@@ -72,11 +72,11 @@ impl Store {
 
     pub async fn create_user(&self, u: &NewUser<'_>) -> Result<User, StoreError> {
         let t = now();
-        sqlx::query_as::<_, User>(&format!(
+        sqlx::query_as::<_, User>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO users (username, display_name, password_hash, is_admin, \
              must_change_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
              RETURNING {COLS}"
-        ))
+        )))
         .bind(u.username)
         .bind(u.display_name)
         .bind(u.password_hash)
@@ -90,29 +90,29 @@ impl Store {
     }
 
     pub async fn user_by_id(&self, id: i64) -> Result<Option<User>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM users WHERE id = ?"))
-                .bind(id)
-                .fetch_optional(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM users WHERE id = ?"
+        )))
+        .bind(id)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     pub async fn user_by_username(&self, username: &str) -> Result<Option<User>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM users WHERE username = ?"))
-                .bind(username)
-                .fetch_optional(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM users WHERE username = ?"
+        )))
+        .bind(username)
+        .fetch_optional(self.pool())
+        .await?)
     }
 
     pub async fn list_users(&self) -> Result<Vec<User>, StoreError> {
-        Ok(
-            sqlx::query_as(&format!("SELECT {COLS} FROM users ORDER BY username"))
-                .fetch_all(self.pool())
-                .await?,
-        )
+        Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT {COLS} FROM users ORDER BY username"
+        )))
+        .fetch_all(self.pool())
+        .await?)
     }
 
     /// Count a failed login; lock the account once `max_failures` is reached.
@@ -315,7 +315,7 @@ impl Store {
         .await?)
     }
 
-    async fn exec_user(&self, sql: &str, id: i64) -> Result<(), StoreError> {
+    async fn exec_user(&self, sql: &'static str, id: i64) -> Result<(), StoreError> {
         sqlx::query(sql)
             .bind(now())
             .bind(id)

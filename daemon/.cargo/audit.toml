@@ -1,0 +1,10 @@
+# cargo-audit configuration. Every ignored advisory needs a reason and a date
+# to look at it again.
+[advisories]
+ignore = [
+  # libsqlite3-sys bundles an affected SQLite. Only exploitable through a
+  # database file written by a less trusted party; Codeport opens only its own
+  # database in its private data folder. No sqlx release allows the patched
+  # libsqlite3-sys (>= 0.39) yet. Review: 2027-03-01, or when sqlx updates.
+  "RUSTSEC-2026-0459",
+]

@@ -112,9 +112,26 @@ Field names follow the Komodo v2 docs. Check them against your Komodo version be
 1. Cloudflare Zero Trust → Networks → Tunnels → *Create tunnel* (cloudflared). Copy the token.
 2. Public hostname: `codeport.example.com` → service `http://web:3000`.
 3. Set `COMPOSE_PROFILES=tunnel`, `CLOUDFLARE_TUNNEL_TOKEN=[[CLOUDFLARE_TUNNEL_TOKEN]]`, `ACCESS_MODE=public`, `PUBLIC_URL=https://codeport.example.com`, and keep `CODEPORT_WEB_BIND=127.0.0.1`.
-4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`. With Access in place, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's *Audience tag*) so the daemon rejects any request that did not pass Access.
+4. Strongly recommended: Cloudflare Access and a WAF rate limit (below).
 
-> Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
+### Cloudflare Access (recommended)
+Access puts a Cloudflare sign-in (email code or your SSO) in front of the hostname, so only people you list reach Codeport's login page at all.
+1. Zero Trust → Access → Applications → *Add an application* → *Self-hosted*. Application domain: your Codeport hostname.
+2. Add a policy, e.g. *Allow* with *Emails* (each person) or *Emails ending in* (your domain). Use a session duration that suits you, e.g. 24 hours.
+3. Open the application's *Overview* and copy the **Application Audience (AUD) tag**. Your team domain is `<team>.cloudflareaccess.com`; Zero Trust → Settings shows it.
+4. Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` and redeploy. The daemon then also checks the Access token on every API request, so nothing that skipped Access (another container on a shared network, a misrouted hostname) gets in.
+
+Codeport's own accounts and 2FA still apply behind Access.
+
+### WAF rate limit on sign-in (recommended)
+Codeport rate-limits sign-in itself and locks accounts after repeated failures. A Cloudflare rule stops floods before they reach the server:
+1. Your domain → Security → WAF → *Rate limiting rules* → *Create rule*.
+2. *If incoming requests match*: Hostname equals your Codeport hostname **and** URI Path starts with `/api/auth/`.
+3. Count by IP. Use a small budget over the longest period your plan offers, for example 10 requests per minute (the Free plan only offers 10 seconds: use 5 requests per 10 seconds).
+4. Action: *Block*, for as long as your plan allows.
+
+### Live chat
+Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
 
 ### Using a `cloudflared` (or reverse proxy) you already run
 If a tunnel connector already runs on the host in its own Docker network, attach Codeport's web container to that network instead of starting a second connector:
@@ -125,6 +142,13 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 4. Set `ACCESS_MODE=public` and `PUBLIC_URL` as in step 3 above. Only the web container joins the shared network, and it no longer publishes a port on the host (`CODEPORT_WEB_BIND`/`CODEPORT_WEB_PORT` are ignored): the proxy reaches it over the network. The daemon stays on Codeport's private network.
 
 ## 6. Security checklist
+**Trust model.** Claude runs commands as the container user (`PUID`), and its shell is not limited to the project folder. Anyone who can approve a permission prompt (editors and owners), or who starts a session in `auto`/`bypassPermissions` mode, can have it run any command that user can. That includes:
+- reading or changing Codeport's own database and `secret.key`, for example to make themselves an admin;
+- reading `~/.claude` (Claude credentials) and `GH_TOKEN`;
+- anything mounted into the container.
+
+Give the **editor** role only to people you would give a shell on the server. Viewers cannot run anything: they only read sessions, files (no secret-looking files) and diffs.
+
 - [ ] The daemon has **no** published port (default).
 - [ ] `ACCESS_MODE=public` behind the tunnel, with 2FA for all users (enforced in public mode).
 - [ ] `CODEPORT_ADMIN_PASSWORD` removed from the environment after the first start.
@@ -132,14 +156,39 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 - [ ] Only the folders Claude needs are under `CODEPORT_PROJECTS_ROOT`.
 - [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon (`compose.docker.yml` not used) unless every editor is trusted with root on the host.
 - [ ] `GH_TOKEN`, if set, is a fine-grained token limited to the repositories Claude may push to.
-- [ ] Back up `~/.codeport/data` (SQLite **and** `secret.key`; without the key, 2FA must be reset for every user).
+- [ ] Off-host copies of `~/.codeport/data/backups` **and** `~/.codeport/data/secret.key` (see §7).
 
-## 7. Upgrading
+## 7. Backups and restore
+The daemon backs up its SQLite database once a day while it runs, using SQLite's `VACUUM INTO`. The copies are complete and consistent and go to `~/.codeport/data/backups/codeport-YYYYMMDD-HHMMSS.db` (UTC), and the newest 7 are kept. Set `CODEPORT_BACKUP_INTERVAL_HOURS` (`0` turns it off) and `CODEPORT_BACKUP_KEEP` to change this.
+
+What a backup covers: users, workspaces, members, folders, audit log, tasks and usage costs. Session transcripts stay in `~/.claude`; back that up separately if you need it.
+
+**The key is not in the backup.** 2FA secrets are encrypted with `~/.codeport/data/secret.key` (or `CODEPORT_SECRET_KEY`). Keep a copy of the key next to your off-host backups; without it, every user has to set up 2FA again. A backup plus the key gives the holder password hashes and 2FA secrets, so store them like other credentials.
+
+**Back up now** (for example before an upgrade):
+```sh
+docker compose exec daemon codeport backup
+# or to a file of your choice (inside the container; data/ is ~/.codeport/data on the host):
+docker compose exec daemon codeport backup --to /var/lib/codeport/data/backups/before-upgrade.db
+```
+With Komodo, use `docker exec <daemon container> codeport backup` (`docker ps` shows the name).
+
+**Off-host copies:** copy `~/.codeport/data/backups/` and `secret.key` with your usual tool (restic, borg, rsync to a NAS, …). Don't copy the live `codeport.db` while the daemon runs; use the backup files.
+
+**Restore:**
+1. Stop the stack: `docker compose down`, or *Stop* in Komodo.
+2. Move the current database aside:
+   `mv ~/.codeport/data/codeport.db ~/.codeport/data/codeport.db.old`, and delete `codeport.db-wal` and `codeport.db-shm` if present.
+3. Copy the backup in: `cp ~/.codeport/data/backups/codeport-<time>.db ~/.codeport/data/codeport.db`, then `chmod 600 ~/.codeport/data/codeport.db`.
+4. Make sure `secret.key` is the one from the time of the backup.
+5. Start the stack. Newer migrations are applied at start. Everyone is signed out of sessions created after the backup.
+
+## 8. Upgrading
 - Option A: push to `master` (webhook), or *Deploy* in Komodo.
 - Option B / plain compose: `docker compose pull && docker compose up -d`.
 - Bump `CLAUDE_VERSION` to the version on the host (`claude --version`), so both write compatible session files.
 
-## 8. Claude's environment in the container
+## 9. Claude's environment in the container
 Claude runs in the daemon container as the host user (`PUID`/`PGID`, `HOME=$HOST_HOME`), with no root. Only three host folders are mounted, at the same paths as on the host: `~/.claude`, `CODEPORT_PROJECTS_ROOT` and `CODEPORT_HOME`. Nothing else from the host home (`~/.gitconfig`, `~/.ssh`, `~/.config`) is visible.
 
 Codeport's own settings and secrets (`CODEPORT_*`, `CF_ACCESS_*`, `CLOUDFLARE_*`, `PUBLIC_URL`, …) are removed from the environment of every `claude` process.

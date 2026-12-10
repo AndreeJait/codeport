@@ -52,7 +52,10 @@ export default function WorkspaceSettingsPage() {
       <Card>
         <CardHeader>
           <CardTitle>Members</CardTitle>
-          <CardDescription>Viewers can look; editors can run sessions; owners manage the workspace.</CardDescription>
+          <CardDescription>
+            Viewers can look; editors can run sessions; owners manage the workspace. Editors can have Claude run any
+            command on the server as the Codeport user, so only make someone an editor if you would give them a shell.
+          </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4">
           <Table>
