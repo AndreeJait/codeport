@@ -3,7 +3,7 @@
 **A self-hosted, multi-user web control panel for Claude Code.**
 Run Claude Code on your own server and manage it from any browser: start sessions, chat, review history, files and diffs, and run background tasks, as a team.
 
-> Status: design phase. See [docs/DESIGN.md](docs/DESIGN.md).
+> Status: early development (not yet released). Design: [docs/DESIGN.md](docs/DESIGN.md).
 > Codeport is an independent community project. It is not affiliated with or endorsed by Anthropic.
 
 ---

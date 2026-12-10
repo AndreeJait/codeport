@@ -48,3 +48,8 @@ export function formatTime(unix: number | null | undefined): string {
   if (!unix) return "—";
   return new Date(unix * 1000).toLocaleString();
 }
+
+/** A dollar amount; tiny non-zero amounts read "<$0.01" rather than "$0.00". */
+export function usd(n: number): string {
+  return n > 0 && n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`;
+}

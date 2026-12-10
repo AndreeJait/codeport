@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { MessageSquare, Plus } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, usd } from "@/lib/api";
 import { SESSION_MODES, type Project, type Workspace, type WorkspaceSession } from "@/lib/types";
 import { Field, NativeSelect, useAction } from "@/components/app/form";
 import { Badge } from "@/components/ui/badge";
@@ -107,7 +107,7 @@ export function SessionList({
                         s.project_name,
                         s.started_by ?? (s.origin === "cli" ? "outside Codeport" : null),
                         `${s.message_count} messages`,
-                        s.cost_usd != null ? `$${s.cost_usd.toFixed(2)}` : null,
+                        s.cost_usd != null ? usd(s.cost_usd) : null,
                       ]
                         .filter(Boolean)
                         .join(" · ")}

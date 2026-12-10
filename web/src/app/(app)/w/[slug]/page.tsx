@@ -6,9 +6,9 @@ import { FolderGit2 } from "lucide-react";
 import { useSession } from "@/components/app/session";
 import { useWorkspace } from "@/components/app/use-workspace";
 import { PageHeader } from "@/components/app/form";
+import { WorkspaceNav } from "@/components/app/workspace-nav";
 import { SessionList } from "@/components/session/session-list";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { can } from "@/lib/types";
 
@@ -20,18 +20,13 @@ export default function WorkspacePage() {
   if (!ws) return <p className="text-sm text-muted-foreground">Loading…</p>;
   return (
     <>
-      <PageHeader title={ws.name} description={`Your role: ${ws.role ?? "admin"}`}>
-        {can(ws.role, me.is_admin, "manage") && (
-          <Button variant="outline" render={<Link href={`/w/${slug}/settings`} />}>
-            Settings
-          </Button>
-        )}
-      </PageHeader>
+      <PageHeader title={ws.name} description={`Your role: ${ws.role ?? "admin"}`} />
+      <WorkspaceNav slug={slug} canManage={can(ws.role, me.is_admin, "manage")} />
       <SessionList ws={ws} projects={projects} canOperate={can(ws.role, me.is_admin, "operate")} isAdmin={me.is_admin} />
       <Card>
         <CardHeader>
           <CardTitle>Projects</CardTitle>
-          <CardDescription>Folders this workspace can work in.</CardDescription>
+          <CardDescription>Folders this workspace can work in. Open one to browse its files and changes.</CardDescription>
         </CardHeader>
         <CardContent>
           {projects.length === 0 ? (
@@ -41,10 +36,12 @@ export default function WorkspacePage() {
           ) : (
             <ul className="divide-y">
               {projects.map((p) => (
-                <li key={p.id} className="flex items-center gap-3 py-2">
-                  <FolderGit2 className="size-4 text-muted-foreground" />
-                  <span className="font-medium">{p.name}</span>
-                  <span className="truncate font-mono text-xs text-muted-foreground">{p.path}</span>
+                <li key={p.id}>
+                  <Link href={`/w/${slug}/p/${p.id}`} className="flex items-center gap-3 py-2 hover:bg-muted/40">
+                    <FolderGit2 className="size-4 text-muted-foreground" />
+                    <span className="font-medium">{p.name}</span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">{p.path}</span>
+                  </Link>
                 </li>
               ))}
             </ul>

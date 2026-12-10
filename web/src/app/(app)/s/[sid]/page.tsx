@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { CircleStop, Send, Square } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, usd } from "@/lib/api";
 import type { History, Member, SessionDetail } from "@/lib/types";
 import { useSession } from "@/components/app/session";
 import { useAction } from "@/components/app/form";
@@ -142,7 +142,7 @@ export default function SessionPage() {
             st?.model ?? detail.model,
             st?.permission_mode ?? detail.permission_mode,
             detail.started_by ? `started by ${detail.started_by}` : detail.origin === "cli" ? "started outside Codeport" : null,
-            detail.cost_usd != null ? `$${detail.cost_usd.toFixed(2)}` : null,
+            detail.cost_usd != null ? usd(detail.cost_usd) : null,
           ]
             .filter(Boolean)
             .join(" · ")}

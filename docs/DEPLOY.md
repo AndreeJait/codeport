@@ -137,3 +137,18 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 - Option A: push to `master` (webhook), or *Deploy* in Komodo.
 - Option B / plain compose: `docker compose pull && docker compose up -d`.
 - Bump `CLAUDE_VERSION` to the version on the host (`claude --version`), so both write compatible session files.
+
+## 8. Toolchains for Claude
+Claude runs commands (builds, tests, linters) inside the daemon container, as the host user, with no root. Three ways to give it the tools a project needs:
+
+| Need | How | Kept across redeploys |
+|---|---|---|
+| Language runtimes (Node, Python, Go, Rust, …) | **mise**, in user space: a project's `mise.toml` / `.tool-versions`, or `mise use -g node@22`. Installs go to `$CODEPORT_HOME/tools/mise` | ✅ |
+| Global npm / pip tools | `npm i -g …` and `pip install --user …` go to `$CODEPORT_HOME/tools/{npm,python}` (already on `PATH`) | ✅ |
+| System packages (`apt`) | `APT_EXTRA="postgresql-client graphviz"` (build arg), then rebuild the daemon image | ✅ (in the image) |
+| One-off system changes | `ALLOW_SUDO=true` gives the user passwordless `sudo` in the container. Off by default; everything installed this way is lost on the next deploy, and it lets Claude change the container freely | ❌ |
+
+Notes:
+- The container has `git`, `curl`, `jq`, `ripgrep`, `unzip`, `xz`, `zstd` and build basics.
+- Commands run with the host user's home (`HOST_HOME`), so the user's git config and SSH config in that folder apply. Keep the Docker socket out of the container.
+- Background tasks with **Separate worktree** need the project folder to be a git repository's top folder with at least one commit. Worktrees go to `<project>/.codeport/worktrees/task-<id>` (git-ignored through `.git/info/exclude`) on branch `codeport/task-<id>`. Removing a worktree from the Tasks board keeps the branch.

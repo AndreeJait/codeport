@@ -7,6 +7,7 @@ import { PERMISSION_MODES, type Project, type Role, type Workspace } from "@/lib
 import { useSession } from "@/components/app/session";
 import { useWorkspace } from "@/components/app/use-workspace";
 import { Field, NativeSelect, PageHeader, useAction } from "@/components/app/form";
+import { WorkspaceNav } from "@/components/app/workspace-nav";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
@@ -33,6 +34,7 @@ export default function WorkspaceSettingsPage() {
   return (
     <>
       <PageHeader title={`${ws.name} · Settings`} description="Defaults for new Claude sessions, members and projects." />
+      <WorkspaceNav slug={slug} canManage />
 
       <DefaultsForm
         key={JSON.stringify(ws)}

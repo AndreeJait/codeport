@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { FolderTree, LayoutDashboard, LogOut, ScrollText, Settings, ShieldCheck, UserRound, Users, Boxes } from "lucide-react";
+import { useState } from "react";
+import { BarChart3, Boxes, FolderTree, LayoutDashboard, LogOut, Menu, ScrollText, Settings, ShieldCheck, UserRound, Users, X } from "lucide-react";
+import { TaskNotifier } from "@/components/tasks/notifications";
 import { useSession } from "./session";
 import { cn } from "@/lib/utils";
 
@@ -34,13 +36,33 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { me, logout } = useSession();
+  // Phones: the navigation folds into a menu.
+  const [open, setOpen] = useState(false);
+  const closeOnLink = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest("a")) setOpen(false);
+  };
   return (
     <div className="flex min-h-svh flex-col md:flex-row">
-      <aside className="flex shrink-0 flex-col gap-5 border-b bg-sidebar p-3 md:w-60 md:border-r md:border-b-0">
-        <Link href="/" className="px-2 text-base font-semibold tracking-tight">
-          Codeport
-        </Link>
-        <nav className="flex flex-col gap-4">
+      <TaskNotifier userId={me.id} />
+      <aside
+        className="flex shrink-0 flex-col gap-5 border-b bg-sidebar p-3 md:sticky md:top-0 md:h-svh md:w-60 md:overflow-y-auto md:border-r md:border-b-0"
+        onClick={closeOnLink}
+      >
+        <div className="flex items-center justify-between">
+          <Link href="/" className="px-2 text-base font-semibold tracking-tight">
+            Codeport
+          </Link>
+          <button
+            type="button"
+            className="rounded-md p-1.5 text-muted-foreground hover:bg-muted md:hidden"
+            aria-label={open ? "Close menu" : "Open menu"}
+            aria-expanded={open}
+            onClick={() => setOpen((o) => !o)}
+          >
+            {open ? <X className="size-5" /> : <Menu className="size-5" />}
+          </button>
+        </div>
+        <nav className={cn("flex-col gap-4 md:flex", open ? "flex" : "hidden")}>
           <div className="space-y-1">
             <NavLink href="/" icon={LayoutDashboard}>
               Dashboard
@@ -68,13 +90,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <NavLink href="/admin/settings" icon={Settings}>
                 Settings
               </NavLink>
+              <NavLink href="/admin/usage" icon={BarChart3}>
+                Usage
+              </NavLink>
               <NavLink href="/admin/audit" icon={ScrollText}>
                 Audit log
               </NavLink>
             </Section>
           )}
         </nav>
-        <div className="mt-auto space-y-1 border-t pt-3">
+        <div className={cn("mt-auto space-y-1 border-t pt-3 md:block", open ? "block" : "hidden")}>
           <NavLink href="/account" icon={UserRound}>
             {me.display_name || me.username}
           </NavLink>
