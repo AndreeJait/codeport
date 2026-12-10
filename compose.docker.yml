@@ -1,0 +1,17 @@
+# Optional: let Claude use the host's Docker (docker, docker compose) from the
+# daemon container, e.g. to start a project's test database.
+#
+#   docker compose -f compose.yml -f compose.docker.yml up -d --build
+#
+# WARNING: access to the Docker socket is root-equivalent on the host. Anyone
+# who can run Claude in Codeport (editors in any workspace) can then take over
+# the server. Use it only when every editor is trusted with that.
+# Project paths are the same on the host and in the container, so bind mounts
+# in a project's compose file resolve correctly.
+services:
+  daemon:
+    build:
+      args:
+        DOCKER_CLI: "true"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock

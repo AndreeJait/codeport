@@ -130,7 +130,8 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 - [ ] `CODEPORT_ADMIN_PASSWORD` removed from the environment after the first start.
 - [ ] Optional: Cloudflare Access + `CF_ACCESS_TEAM_DOMAIN`/`CF_ACCESS_AUD`.
 - [ ] Only the folders Claude needs are under `CODEPORT_PROJECTS_ROOT`.
-- [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon.
+- [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon (`compose.docker.yml` not used) unless every editor is trusted with root on the host.
+- [ ] `GH_TOKEN`, if set, is a fine-grained token limited to the repositories Claude may push to.
 - [ ] Back up `~/.codeport/data` (SQLite **and** `secret.key`; without the key, 2FA must be reset for every user).
 
 ## 7. Upgrading
@@ -138,17 +139,55 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 - Option B / plain compose: `docker compose pull && docker compose up -d`.
 - Bump `CLAUDE_VERSION` to the version on the host (`claude --version`), so both write compatible session files.
 
-## 8. Toolchains for Claude
-Claude runs commands (builds, tests, linters) inside the daemon container, as the host user, with no root. Three ways to give it the tools a project needs:
+## 8. Claude's environment in the container
+Claude runs in the daemon container as the host user (`PUID`/`PGID`, `HOME=$HOST_HOME`), with no root. Only three host folders are mounted, at the same paths as on the host: `~/.claude`, `CODEPORT_PROJECTS_ROOT` and `CODEPORT_HOME`. Nothing else from the host home (`~/.gitconfig`, `~/.ssh`, `~/.config`) is visible.
 
+Codeport's own settings and secrets (`CODEPORT_*`, `CF_ACCESS_*`, `CLOUDFLARE_*`, `PUBLIC_URL`, …) are removed from the environment of every `claude` process.
+
+### Tools
 | Need | How | Kept across redeploys |
 |---|---|---|
-| Language runtimes (Node, Python, Go, Rust, …) | **mise**, in user space: a project's `mise.toml` / `.tool-versions`, or `mise use -g node@22`. Installs go to `$CODEPORT_HOME/tools/mise` | ✅ |
+| Language runtimes (Node, Python, Go, Rust, …) | **mise**, in user space. `CODEPORT_MISE_TOOLS` (default `node@lts`) is installed on start; projects can add their own with `mise.toml` / `.tool-versions`. Installs go to `$CODEPORT_HOME/tools/mise` | ✅ |
 | Global npm / pip tools | `npm i -g …` and `pip install --user …` go to `$CODEPORT_HOME/tools/{npm,python}` (already on `PATH`) | ✅ |
 | System packages (`apt`) | `APT_EXTRA="postgresql-client graphviz"` (build arg), then rebuild the daemon image | ✅ (in the image) |
-| One-off system changes | `ALLOW_SUDO=true` gives the user passwordless `sudo` in the container. Off by default; everything installed this way is lost on the next deploy, and it lets Claude change the container freely | ❌ |
+| One-off system changes | `ALLOW_SUDO=true` gives the user passwordless `sudo` in the container. Off by default; everything installed this way is lost on the next deploy | ❌ |
 
-Notes:
-- The container has `git`, `curl`, `jq`, `ripgrep`, `unzip`, `xz`, `zstd` and build basics.
-- Commands run with the host user's home (`HOST_HOME`), so the user's git config and SSH config in that folder apply. Keep the Docker socket out of the container.
-- Background tasks with **Separate worktree** need the project folder to be a git repository's top folder with at least one commit. Worktrees go to `<project>/.codeport/worktrees/task-<id>` (git-ignored through `.git/info/exclude`) on branch `codeport/task-<id>`. Removing a worktree from the Tasks board keeps the branch.
+Always available: `git`, `gh`, `curl`, `jq`, `ripgrep`, `python3`, `unzip`, `xz`, `zstd`, `openssh-client` and build basics.
+
+### Git commits and GitHub
+- **Identity:** set `GIT_AUTHOR_NAME` and `GIT_AUTHOR_EMAIL` (the committer defaults to the author). Without them, `git commit` fails with "Please tell me who you are".
+- **GitHub:** set `GH_TOKEN` (or `GITHUB_TOKEN`). `gh` uses it directly, and git uses it for `https://github.com/…`. Remotes like `git@github.com:owner/repo` are rewritten to HTTPS, since no SSH keys are mounted. The token is read from the environment when git asks for it, so it is never written into a git config file.
+- Use a **fine-grained token** limited to the repositories Claude may push to, with only the permissions it needs (e.g. *Contents: read/write*, *Pull requests: read/write*). Store it as a Komodo **secret** variable and reference it: `GH_TOKEN=[[GITHUB_TOKEN]]`.
+- Workspace ask rules apply: by default `git push` asks for permission first.
+
+### Services on the host
+`host.docker.internal` points to the host. Claude can reach a host service at `host.docker.internal:<port>` if the service listens on `0.0.0.0` or the Docker bridge address (usually `172.17.0.1`). A service bound to `127.0.0.1` on the host can't be reached from any container.
+
+### Docker (opt-in, root-equivalent)
+`compose.docker.yml` mounts the host's Docker socket and builds the image with the Docker CLI and compose plugin (`DOCKER_CLI=true`), so Claude can run `docker` and `docker compose` (for example a project's test database). The entrypoint adds the user to the socket's group.
+
+**Access to the Docker socket is root on the host.** Every editor in every workspace can then take over the server. Enable it only on a single-user or fully trusted setup:
+
+```sh
+docker compose -f compose.yml -f compose.docker.yml up -d --build
+```
+
+In Komodo, add `compose.docker.yml` to *File paths*. Project paths are the same on the host and in the container, so bind mounts in a project's compose file work.
+
+### MCP servers and `~/.claude.json`
+The host's `~/.claude.json` is not mounted (a single-file mount goes stale when the CLI rewrites it, docs/SPIKE.md §5). The container keeps its own config in `~/.claude/.claude.json`, so MCP servers added on the host with the default scope don't appear in Codeport sessions. Instead:
+- put them in the project's `.mcp.json` (shared with everyone using the repo), or
+- add them for the container: `docker exec -it -u <PUID> codeport-daemon-1 claude mcp add --scope user …`.
+
+Settings in `~/.claude/settings.json`, skills, agents and plugins in `~/.claude` are shared. Hooks or status lines that call programs only installed on the host fail in the container.
+
+### Claude Code version
+The CLI is part of the image (`CLAUDE_VERSION`, auto-update off). Keep it at the host's `claude --version` and rebuild after changing it. `latest` and `stable` also work, but Docker caches the build, so they only refresh when the build cache is cleared.
+
+### Resources and restarts
+- `CODEPORT_DAEMON_MEMORY` / `CODEPORT_DAEMON_CPUS` limit the daemon container and everything Claude runs in it (default: no limit).
+- `CODEPORT_MAX_LIVE_SESSIONS` (default 8) caps running `claude` processes; workspaces can set a lower cap.
+- A redeploy or restart stops every running `claude` process. Conversations stay and continue with the next message; tasks that were running are marked failed.
+
+### Task worktrees
+Background tasks with **Separate worktree** need the project folder to be a git repository's top folder with at least one commit. Worktrees go to `<project>/.codeport/worktrees/task-<id>` (git-ignored through `.git/info/exclude`) on branch `codeport/task-<id>`. Removing a worktree from the Tasks board keeps the branch.
