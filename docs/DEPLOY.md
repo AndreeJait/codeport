@@ -121,7 +121,7 @@ If a tunnel connector already runs on the host in its own Docker network, attach
 
 1. Add `compose.shared-network.yml` to the stack: `docker compose -f compose.yml -f compose.shared-network.yml up -d` (in Komodo: *File paths* `compose.yml`, `compose.shared-network.yml`).
 2. Set `CODEPORT_SHARED_NETWORK` to the existing network's name (`docker network ls`; `docker inspect cloudflared` shows which one the connector uses). Leave `COMPOSE_PROFILES` unset so the bundled `cloudflared` doesn't start.
-3. In the existing tunnel, add a public hostname → service `http://codeport-web:3000`. Use the `codeport-web` alias, not `web`: other stacks on a shared network may also have a service called `web`.
+3. In the existing tunnel, add a public hostname → service `http://codeport-web:3000`. Use `codeport-web`, not `web`: other stacks on a shared network may also have a service called `web`. The container itself is also named `codeport-web` (change it with `CODEPORT_WEB_CONTAINER_NAME`, e.g. when running two Codeport stacks on one host).
 4. Set `ACCESS_MODE=public` and `PUBLIC_URL` as in step 3 above. Only the web container joins the shared network, and it no longer publishes a port on the host (`CODEPORT_WEB_BIND`/`CODEPORT_WEB_PORT` are ignored): the proxy reaches it over the network. The daemon stays on Codeport's private network.
 
 ## 6. Security checklist
