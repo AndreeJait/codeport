@@ -112,9 +112,26 @@ Field names follow the Komodo v2 docs. Check them against your Komodo version be
 1. Cloudflare Zero Trust → Networks → Tunnels → *Create tunnel* (cloudflared). Copy the token.
 2. Public hostname: `codeport.example.com` → service `http://web:3000`.
 3. Set `COMPOSE_PROFILES=tunnel`, `CLOUDFLARE_TUNNEL_TOKEN=[[CLOUDFLARE_TUNNEL_TOKEN]]`, `ACCESS_MODE=public`, `PUBLIC_URL=https://codeport.example.com`, and keep `CODEPORT_WEB_BIND=127.0.0.1`.
-4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`. With Access in place, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's *Audience tag*) so the daemon rejects any request that did not pass Access.
+4. Strongly recommended: Cloudflare Access and a WAF rate limit (below).
 
-> Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
+### Cloudflare Access (recommended)
+Access puts a Cloudflare sign-in (email code or your SSO) in front of the hostname, so only people you list reach Codeport's login page at all.
+1. Zero Trust → Access → Applications → *Add an application* → *Self-hosted*. Application domain: your Codeport hostname.
+2. Add a policy, e.g. *Allow* with *Emails* (each person) or *Emails ending in* (your domain). Use a session duration that suits you, e.g. 24 hours.
+3. Open the application's *Overview* and copy the **Application Audience (AUD) tag**. Your team domain is `<team>.cloudflareaccess.com`; Zero Trust → Settings shows it.
+4. Set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` and redeploy. The daemon then also checks the Access token on every API request, so nothing that skipped Access (another container on a shared network, a misrouted hostname) gets in.
+
+Codeport's own accounts and 2FA still apply behind Access.
+
+### WAF rate limit on sign-in (recommended)
+Codeport rate-limits sign-in itself and locks accounts after repeated failures. A Cloudflare rule stops floods before they reach the server:
+1. Your domain → Security → WAF → *Rate limiting rules* → *Create rule*.
+2. *If incoming requests match*: Hostname equals your Codeport hostname **and** URI Path starts with `/api/auth/`.
+3. Count by IP. Use a small budget over the longest period your plan offers, for example 10 requests per minute (the Free plan only offers 10 seconds: use 5 requests per 10 seconds).
+4. Action: *Block*, for as long as your plan allows.
+
+### Live chat
+Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
 
 ### Using a `cloudflared` (or reverse proxy) you already run
 If a tunnel connector already runs on the host in its own Docker network, attach Codeport's web container to that network instead of starting a second connector:
@@ -150,10 +167,11 @@ What a backup covers: users, workspaces, members, folders, audit log, tasks and 
 
 **Back up now** (for example before an upgrade):
 ```sh
-docker exec -u <PUID>:<PGID> codeport-daemon-1 codeport-daemon backup
-# or to a file of your choice inside a mounted folder:
-docker exec -u <PUID>:<PGID> codeport-daemon-1 codeport-daemon backup --to /var/lib/codeport/data/backups/before-upgrade.db
+docker compose exec daemon codeport backup
+# or to a file of your choice (inside the container; data/ is ~/.codeport/data on the host):
+docker compose exec daemon codeport backup --to /var/lib/codeport/data/backups/before-upgrade.db
 ```
+With Komodo, use `docker exec <daemon container> codeport backup` (`docker ps` shows the name).
 
 **Off-host copies:** copy `~/.codeport/data/backups/` and `secret.key` with your usual tool (restic, borg, rsync to a NAS, …). Don't copy the live `codeport.db` while the daemon runs; use the backup files.
 

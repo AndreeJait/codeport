@@ -3,7 +3,7 @@
 **A self-hosted, multi-user web control panel for Claude Code.**
 Run Claude Code on your own server and manage it from any browser: start sessions, chat, review history, files and diffs, and run background tasks, as a team.
 
-> Status: early development (not yet released). Design: [docs/DESIGN.md](docs/DESIGN.md).
+> Status: **0.1.0**, the first release. Expect rough edges; see [CHANGELOG.md](CHANGELOG.md). Design: [docs/DESIGN.md](docs/DESIGN.md).
 > Codeport is an independent community project. It is not affiliated with or endorsed by Anthropic.
 
 ---
@@ -40,9 +40,35 @@ Codeport does not reimplement Claude Code; it **drives the official `claude` CLI
 - `web/`: Next.js UI.
 - Ships as Docker images with a `compose.yml`; works with any Docker host (Komodo, Portainer, plain `docker compose`).
 
-## Deploy
+## Quick start
 
-See [docs/DEPLOY.md](docs/DEPLOY.md): plain `docker compose`, Komodo, Cloudflare Tunnel, GHCR.
+On a Linux server with Docker, where Claude Code is already signed in (`~/.claude` exists):
+
+```sh
+git clone https://github.com/AndreeJait/codeport.git && cd codeport
+cp .env.example .env
+# Edit .env: PUID/PGID (`id -u`, `id -g`), HOST_HOME (`echo $HOME`),
+# CODEPORT_PROJECTS_ROOT (the folder with your repositories), CLAUDE_VERSION (`claude --version`).
+docker compose up -d --build
+docker compose logs daemon | grep "first admin"   # temporary admin password, shown once
+```
+
+Open `http://127.0.0.1:3000` on the server, or `ssh -L 3000:127.0.0.1:3000 <server>` and open it on your machine. Then:
+1. Sign in as `admin` and choose a new password.
+2. **Admin → Folders:** allow a folder and add projects from it.
+3. **Admin → Workspaces:** create a workspace. In its **Settings**, assign the projects and add people.
+4. Open the workspace and start a session.
+
+To use it from anywhere, put it behind Cloudflare Tunnel with `ACCESS_MODE=public`. 2FA then becomes mandatory; see [DEPLOY.md §5](docs/DEPLOY.md#5-cloudflare-tunnel-public-access).
+
+## Documentation
+
+- [docs/DEPLOY.md](docs/DEPLOY.md): plain `docker compose`, Komodo, Cloudflare Tunnel and Access, security checklist, backups, Claude's environment in the container.
+- [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting.
+- [SECURITY.md](SECURITY.md): trust model and how to report a vulnerability.
+- [docs/DESIGN.md](docs/DESIGN.md): architecture and decisions.
+
+**Before you invite people:** workspace editors can have Claude run any command on the server, so give that role only to people you'd give a shell.
 
 ## Requirements
 
