@@ -7,8 +7,11 @@
 #
 # Set CODEPORT_SHARED_NETWORK to the existing network's name. Point the proxy
 # (e.g. a Cloudflare Tunnel public hostname) at http://codeport-web:3000.
+# The container is named codeport-web too (CODEPORT_WEB_CONTAINER_NAME).
 services:
   web:
+    # A fixed name, so the proxy and `docker` commands can use it directly.
+    container_name: ${CODEPORT_WEB_CONTAINER_NAME:-codeport-web}
     # Reached only through the shared network: no port on the host.
     ports: !reset []
     networks:
