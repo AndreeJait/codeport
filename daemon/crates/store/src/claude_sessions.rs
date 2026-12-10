@@ -49,6 +49,10 @@ pub struct IndexedSession {
     pub last_activity: Option<i64>,
     pub message_count: i64,
     pub cost_usd: Option<f64>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
     pub file_size: i64,
     pub file_mtime_ms: i64,
 }
@@ -73,13 +77,14 @@ pub struct WorkspaceSession {
 
 const COLS: &str = "s.session_id, s.jsonl_path, s.cwd, s.title, s.first_prompt, s.last_prompt, \
     s.model, s.git_branch, s.cli_version, s.permission_mode, s.started_at, s.last_activity, \
-    s.message_count, s.cost_usd, COALESCE(o.origin, 'cli') AS origin, \
+    s.message_count, COALESCE(c.cost_usd, s.cost_usd) AS cost_usd, COALESCE(o.origin, 'cli') AS origin, \
     o.started_by_user_id, u.username AS started_by";
 
 /// `sessions_index s` with its origin and starter.
 const FROM: &str = "sessions_index s \
     LEFT JOIN session_origins o ON o.session_id = s.session_id \
-    LEFT JOIN users u ON u.id = o.started_by_user_id";
+    LEFT JOIN users u ON u.id = o.started_by_user_id \
+    LEFT JOIN session_costs c ON c.session_id = s.session_id";
 
 /// Join condition for `p`'s root being enabled (a disabled root hides its sessions).
 const ROOT_ENABLED: &str = "JOIN allowed_roots r ON r.id = p.root_id AND r.enabled = 1";
@@ -93,8 +98,9 @@ impl Store {
         sqlx::query(
             "INSERT INTO sessions_index (session_id, jsonl_path, cwd, title, first_prompt, \
                last_prompt, model, git_branch, cli_version, permission_mode, started_at, \
-               last_activity, message_count, cost_usd, file_size, file_mtime_ms, indexed_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+               last_activity, message_count, cost_usd, file_size, file_mtime_ms, indexed_at, \
+               input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
              ON CONFLICT (session_id) DO UPDATE SET jsonl_path = excluded.jsonl_path, \
                cwd = excluded.cwd, title = excluded.title, first_prompt = excluded.first_prompt, \
                last_prompt = excluded.last_prompt, model = excluded.model, \
@@ -102,7 +108,10 @@ impl Store {
                permission_mode = excluded.permission_mode, started_at = excluded.started_at, \
                last_activity = excluded.last_activity, message_count = excluded.message_count, \
                cost_usd = excluded.cost_usd, file_size = excluded.file_size, \
-               file_mtime_ms = excluded.file_mtime_ms, indexed_at = excluded.indexed_at",
+               file_mtime_ms = excluded.file_mtime_ms, indexed_at = excluded.indexed_at, \
+               input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, \
+               cache_read_tokens = excluded.cache_read_tokens, \
+               cache_write_tokens = excluded.cache_write_tokens",
         )
         .bind(&s.session_id)
         .bind(&s.jsonl_path)
@@ -121,6 +130,10 @@ impl Store {
         .bind(s.file_size)
         .bind(s.file_mtime_ms)
         .bind(now())
+        .bind(s.input_tokens)
+        .bind(s.output_tokens)
+        .bind(s.cache_read_tokens)
+        .bind(s.cache_write_tokens)
         .execute(self.pool())
         .await?;
         Ok(())

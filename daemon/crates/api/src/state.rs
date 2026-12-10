@@ -89,6 +89,8 @@ pub struct AppState {
     pub indexer: Option<Arc<Indexer>>,
     /// Running `claude` processes.
     pub live: Arc<SessionManager>,
+    /// Wakes the background task runner.
+    pub tasks: Arc<crate::tasks::TaskQueue>,
 }
 
 impl AppState {
@@ -113,6 +115,17 @@ impl AppState {
                 },
                 indexer.clone(),
             )
+            .with_cost_hook({
+                let store = store.clone();
+                Arc::new(move |session_id, usd| {
+                    let (store, sid) = (store.clone(), session_id.to_owned());
+                    tokio::spawn(async move {
+                        if let Err(e) = store.add_session_cost(&sid, usd).await {
+                            tracing::warn!(error = %e, "could not record session cost");
+                        }
+                    });
+                })
+            })
             .with_echo_hook({
                 let store = store.clone();
                 Arc::new(move |prompt_id, uuid| {
@@ -127,6 +140,7 @@ impl AppState {
         );
         Self {
             live,
+            tasks: Arc::default(),
             indexer,
             store,
             config: Arc::new(config),

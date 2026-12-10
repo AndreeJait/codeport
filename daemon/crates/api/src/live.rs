@@ -132,10 +132,15 @@ struct Inner {
     exit_code: Option<i32>,
     /// Prompts sent but not yet echoed by the CLI: (text, stored prompt id).
     awaiting_echo: VecDeque<(String, Option<i64>)>,
+    /// The process's running cost total, as last reported by a `result`.
+    reported_cost: f64,
 }
 
 /// Called when the CLI echoes a stored prompt: (prompt id, transcript uuid).
 pub type EchoHook = Arc<dyn Fn(i64, String) + Send + Sync>;
+
+/// Called after a turn with the cost it added: (session id, USD).
+pub type CostHook = Arc<dyn Fn(&str, f64) + Send + Sync>;
 
 /// A running `claude` process.
 pub struct LiveSession {
@@ -153,6 +158,7 @@ pub struct LiveSession {
     ring_capacity: usize,
     inner: Mutex<Inner>,
     echo_hook: Option<EchoHook>,
+    cost_hook: Option<CostHook>,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -400,6 +406,7 @@ pub struct SessionManager {
     sessions: Registry,
     indexer: Option<Arc<Indexer>>,
     echo_hook: Option<EchoHook>,
+    cost_hook: Option<CostHook>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -421,14 +428,25 @@ impl SessionManager {
             sessions: Arc::default(),
             indexer,
             echo_hook: None,
+            cost_hook: None,
         }
     }
 
     /// Call `hook` when a stored prompt is echoed (prompt attribution).
     #[must_use]
+    pub fn with_cost_hook(mut self, hook: CostHook) -> Self {
+        self.cost_hook = Some(hook);
+        self
+    }
+
     pub fn with_echo_hook(mut self, hook: EchoHook) -> Self {
         self.echo_hook = Some(hook);
         self
+    }
+
+    /// Most processes allowed at once.
+    pub fn max_live(&self) -> usize {
+        self.cfg.max_live
     }
 
     pub fn get(&self, session_id: &str) -> Option<Arc<LiveSession>> {
@@ -487,8 +505,10 @@ impl SessionManager {
                 permission_mode: Some(spec.launch.permission_mode.clone()),
                 exit_code: None,
                 awaiting_echo: VecDeque::new(),
+                reported_cost: 0.0,
             }),
             echo_hook: self.echo_hook.clone(),
+            cost_hook: self.cost_hook.clone(),
         });
         tracing::info!(session = %session.id, pid, resume = spec.launch.resume, "claude started");
 
@@ -682,11 +702,22 @@ fn handle_output(s: &LiveSession, data: Value, indexer: Option<&Indexer>) {
                 s.publish_state_locked(&mut inner);
             }
         }
-        Event::Result { .. } => {
+        Event::Result { cost_usd, .. } => {
             inner.busy = false;
             inner.pending.clear();
             s.publish_state_locked(&mut inner);
+            // `total_cost_usd` is the process's running total: record the increase.
+            let added = cost_usd
+                .filter(|c| c.is_finite() && *c > inner.reported_cost)
+                .map(|c| {
+                    let d = c - inner.reported_cost;
+                    inner.reported_cost = c;
+                    d
+                });
             drop(inner);
+            if let (Some(d), Some(hook)) = (added, &s.cost_hook) {
+                hook(&s.id, d);
+            }
             if let Some(ix) = indexer {
                 ix.kick(); // the transcript changed
             }

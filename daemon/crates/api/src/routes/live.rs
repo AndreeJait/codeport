@@ -195,7 +195,7 @@ impl From<LiveError> for ApiError {
     }
 }
 
-fn check_prompt(text: &str) -> ApiResult<()> {
+pub fn check_prompt(text: &str) -> ApiResult<()> {
     if text.trim().is_empty() {
         return Err(ApiError::bad_request(
             "empty_prompt",
@@ -223,9 +223,17 @@ fn valid_model(m: &str) -> bool {
 /// Options a caller may set when starting or resuming.
 #[derive(Debug, Default, Deserialize)]
 pub struct RunOptions {
-    model: Option<String>,
-    permission_mode: Option<String>,
-    max_budget_usd: Option<f64>,
+    pub model: Option<String>,
+    pub permission_mode: Option<String>,
+    pub max_budget_usd: Option<f64>,
+}
+
+/// Options checked against the caller and the workspace's defaults and limits.
+#[derive(Debug, Clone)]
+pub struct Resolved {
+    pub permission_mode: String,
+    pub model: Option<String>,
+    pub max_budget_usd: Option<f64>,
 }
 
 /// Build the CLI launch from workspace defaults plus the caller's options.
@@ -236,6 +244,11 @@ fn launch(
     resume: bool,
     o: &RunOptions,
 ) -> ApiResult<Launch> {
+    Ok(build_launch(ws, session_id, resume, &resolve(a, ws, o)?))
+}
+
+/// Check run options for `a` in `ws`, applying the workspace's defaults.
+pub fn resolve(a: &Authed, ws: &Workspace, o: &RunOptions) -> ApiResult<Resolved> {
     let mode_raw = o
         .permission_mode
         .as_deref()
@@ -269,20 +282,29 @@ fn launch(
         (Some(b), _) => Some(b),
         (None, cap) => cap,
     };
-    let rules = |raw: &str| serde_json::from_str::<Vec<String>>(raw).unwrap_or_default();
-    Ok(Launch {
-        session_id,
-        resume,
+    Ok(Resolved {
         permission_mode: mode.to_owned(),
         model,
         max_budget_usd: budget,
+    })
+}
+
+/// The CLI launch for resolved options, with the workspace's permission rules.
+pub fn build_launch(ws: &Workspace, session_id: String, resume: bool, r: &Resolved) -> Launch {
+    let rules = |raw: &str| serde_json::from_str::<Vec<String>>(raw).unwrap_or_default();
+    Launch {
+        session_id,
+        resume,
+        permission_mode: r.permission_mode.clone(),
+        model: r.model.clone(),
+        max_budget_usd: r.max_budget_usd,
         settings: Some(protocol::settings(
             &rules(&ws.ask_rules_json),
             &rules(&ws.deny_rules_json),
             ws.allow_bash,
             ws.attribution_enabled,
         )),
-    })
+    }
 }
 
 /// Start a process, respecting the workspace's concurrency cap.

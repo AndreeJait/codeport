@@ -2,10 +2,12 @@
 
 pub mod admin;
 pub mod auth;
+pub mod files;
 pub mod folders;
 pub mod live;
 pub mod me;
 pub mod sessions;
+pub mod tasks;
 pub mod workspaces;
 
 use crate::state::AppState;
@@ -114,4 +116,32 @@ pub fn api() -> Router<AppState> {
             "/workspaces/{slug}/projects/{project_id}",
             put(folders::assign_project).delete(folders::unassign_project),
         )
+        // files & changes (read-only)
+        .route(
+            "/workspaces/{slug}/projects/{project_id}/tree",
+            get(files::tree),
+        )
+        .route(
+            "/workspaces/{slug}/projects/{project_id}/file",
+            get(files::file),
+        )
+        .route(
+            "/workspaces/{slug}/projects/{project_id}/git/status",
+            get(files::git_status),
+        )
+        .route(
+            "/workspaces/{slug}/projects/{project_id}/git/diff",
+            get(files::git_diff),
+        )
+        // tasks & usage
+        .route(
+            "/workspaces/{slug}/tasks",
+            get(tasks::list).post(tasks::create),
+        )
+        .route("/tasks/{id}", get(tasks::get))
+        .route("/tasks/{id}/cancel", post(tasks::cancel))
+        .route("/tasks/{id}/worktree", delete(tasks::remove_worktree))
+        .route("/me/tasks/finished", get(tasks::finished))
+        .route("/workspaces/{slug}/usage", get(tasks::workspace_usage))
+        .route("/admin/usage", get(tasks::admin_usage))
 }

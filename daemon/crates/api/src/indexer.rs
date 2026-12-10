@@ -148,6 +148,10 @@ fn to_indexed(f: Found, t: Transcript) -> IndexedSession {
         last_activity: t.last_activity,
         message_count: i64::try_from(t.message_count).unwrap_or(i64::MAX),
         cost_usd: t.cost_usd,
+        input_tokens: t.usage.input_tokens,
+        output_tokens: t.usage.output_tokens,
+        cache_read_tokens: t.usage.cache_read_tokens,
+        cache_write_tokens: t.usage.cache_write_tokens,
         file_size: f.stamp.file_size,
         file_mtime_ms: f.stamp.file_mtime_ms,
     }

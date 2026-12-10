@@ -4,6 +4,7 @@ pub mod bootstrap;
 pub mod cli;
 pub mod config;
 pub mod error;
+pub mod git;
 pub mod indexer;
 pub mod live;
 pub mod net;
@@ -11,6 +12,7 @@ pub mod paths;
 pub mod routes;
 pub mod session;
 pub mod state;
+pub mod tasks;
 
 pub use state::{AppState, LimitConfig};
 
