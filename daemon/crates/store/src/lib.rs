@@ -6,6 +6,8 @@ pub mod claude_sessions;
 pub mod folders;
 pub mod sessions;
 pub mod settings;
+pub mod tasks;
+pub mod usage;
 pub mod users;
 pub mod workspaces;
 
@@ -13,6 +15,8 @@ pub use audit::{AuditEntry, AuditQuery, NewAudit};
 pub use claude_sessions::{ClaudeSession, FileStamp, IndexedSession, WorkspaceSession};
 pub use folders::{Project, Root};
 pub use sessions::{AuthSession, NewSession};
+pub use tasks::{NewTask, Task, TaskOutcome};
+pub use usage::{UsageBy, UsageQuery, UsageRow};
 pub use users::{NewUser, User};
 pub use workspaces::{Member, Role, Workspace, WorkspacePatch};
 
@@ -169,10 +173,12 @@ mod tests {
         "auth_sessions",
         "projects",
         "recovery_codes",
+        "session_costs",
         "session_origins",
         "session_prompts",
         "sessions_index",
         "settings",
+        "tasks",
         "users",
         "workspace_members",
         "workspace_projects",

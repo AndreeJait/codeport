@@ -142,3 +142,26 @@ fn entries_serialize_for_the_api() {
     assert_eq!(v["blocks"][0]["type"], "tool_use");
     assert_eq!(v["blocks"][1]["input"]["file_path"], "b.txt");
 }
+
+#[test]
+fn token_usage_counts_each_api_message_once() {
+    let lines = [
+        r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"hi"}}"#,
+        // One API message split over two records (parallel tool calls) repeats its usage.
+        r#"{"type":"assistant","uuid":"a1","parentUuid":"u1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
+        r#"{"type":"assistant","uuid":"a2","parentUuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"b"}],"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}"#,
+        r#"{"type":"assistant","uuid":"a3","parentUuid":"a2","message":{"id":"m2","role":"assistant","content":[{"type":"text","text":"c"}],"usage":{"input_tokens":1,"output_tokens":2}}}"#,
+        r#"{"type":"assistant","uuid":"a4","parentUuid":"a3","message":{"role":"assistant","content":"no usage"}}"#,
+    ];
+    let t = codeport_claude::transcript::Transcript::parse(lines.join("\n").as_bytes()).unwrap();
+    let u = t.usage;
+    assert_eq!(
+        (
+            u.input_tokens,
+            u.output_tokens,
+            u.cache_read_tokens,
+            u.cache_write_tokens
+        ),
+        (11, 7, 100, 7)
+    );
+}

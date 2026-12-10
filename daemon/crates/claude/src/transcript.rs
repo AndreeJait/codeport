@@ -60,11 +60,22 @@ pub struct Transcript {
     pub last_activity: Option<i64>,
     /// Total cost the CLI recorded (`cost-state`), if any.
     pub cost_usd: Option<f64>,
+    /// Tokens of every assistant message in the file (each API message once).
+    pub usage: Usage,
     /// Prompts typed by a person plus assistant messages in [`Self::entries`].
     pub message_count: usize,
     pub entries: Vec<Entry>,
     /// Lines that were not JSON objects.
     pub skipped_lines: usize,
+}
+
+/// Token counts from the assistant messages' `usage`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Usage {
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
 }
 
 /// One item of the visible conversation.
@@ -163,10 +174,40 @@ struct Parser {
     custom_title: Option<String>,
     ai_title: Option<String>,
     summary: Option<String>,
+    /// API message ids already counted in `meta.usage` (a message split over
+    /// several records repeats its usage).
+    counted: std::collections::HashSet<String>,
 }
 
 fn str_field(v: &Map<String, Value>, key: &str) -> Option<String> {
     v.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+/// Add an assistant message's token usage once per API message id.
+fn count_usage(
+    total: &mut Usage,
+    counted: &mut std::collections::HashSet<String>,
+    v: &Map<String, Value>,
+) {
+    if v.get("type").and_then(Value::as_str) != Some("assistant") {
+        return;
+    }
+    let Some(msg) = v.get("message").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(u) = msg.get("usage").and_then(Value::as_object) else {
+        return;
+    };
+    if let Some(id) = msg.get("id").and_then(Value::as_str)
+        && !counted.insert(id.to_owned())
+    {
+        return;
+    }
+    let n = |k: &str| u.get(k).and_then(Value::as_i64).unwrap_or(0).max(0);
+    total.input_tokens += n("input_tokens");
+    total.output_tokens += n("output_tokens");
+    total.cache_read_tokens += n("cache_read_input_tokens");
+    total.cache_write_tokens += n("cache_creation_input_tokens");
 }
 
 impl Parser {
@@ -187,6 +228,7 @@ impl Parser {
                 let Some(uuid) = str_field(&v, "uuid") else {
                     return;
                 };
+                count_usage(&mut m.usage, &mut self.counted, &v);
                 if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
                     return; // subagent traffic; shown separately, if ever
                 }
@@ -239,6 +281,7 @@ impl Parser {
             custom_title,
             ai_title,
             summary,
+            counted: _,
         } = self;
 
         let included = visible_branch(&recs);

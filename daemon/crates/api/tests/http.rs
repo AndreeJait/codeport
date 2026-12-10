@@ -1603,3 +1603,400 @@ async fn live_session_actions() {
     );
     e.state.live.stop_all();
 }
+
+/// Run git in `dir` for test setup.
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn files_and_git_changes() {
+    let l = live_env().await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    let (mut outsider, _) = e.signed_in("otto", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    s.set_member(l.ws_id, viewer_id, Role::Viewer)
+        .await
+        .unwrap();
+
+    let dir = l.project.path();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(dir.join(".env"), "TOKEN=secret\n").unwrap();
+    std::fs::write(dir.join("logo.bin"), [0u8, 1, 2, 3]).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", dir.join("escape")).unwrap();
+    git(dir, &["init", "-q"]);
+    git(dir, &["add", "src/main.rs"]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+    std::fs::write(
+        dir.join("src/main.rs"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("notes.txt"), "new\n").unwrap();
+
+    let base = format!("/api/workspaces/team/projects/{}", l.project_id);
+    // Listing: folders first, no .git.
+    let (st, b) = viewer.get(&format!("{base}/tree")).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let names: Vec<&str> = b["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[0], "src");
+    assert!(!names.contains(&".git") && names.contains(&".env"));
+    let (st, b) = viewer.get(&format!("{base}/tree?path=src")).await;
+    assert_eq!((st, b["path"].as_str()), (StatusCode::OK, Some("src")));
+
+    // Files: text, binary, secrets, escapes.
+    let (st, b) = viewer.get(&format!("{base}/file?path=src/main.rs")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(b["content"].as_str().unwrap().contains("println"));
+    let (_, b) = viewer.get(&format!("{base}/file?path=logo.bin")).await;
+    assert_eq!(
+        (b["binary"].as_bool(), b["content"].is_null()),
+        (Some(true), true)
+    );
+    let (st, b) = viewer.get(&format!("{base}/file?path=.env")).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("sensitive_file"))
+    );
+    assert_eq!(
+        ed.get(&format!("{base}/file?path=.env")).await.0,
+        StatusCode::OK
+    );
+    for bad in ["../x", "escape", "/etc/passwd", "src/../../x"] {
+        let (st, _) = viewer.get(&format!("{base}/file?path={bad}")).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(
+        outsider.get(&format!("{base}/tree")).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Git status and diffs.
+    let (st, b) = viewer.get(&format!("{base}/git/status")).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["branch"].as_str(), Some("main"));
+    let files = b["files"].as_array().unwrap();
+    let find = |p: &str| {
+        files
+            .iter()
+            .find(|f| f["path"] == p)
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let main = find("src/main.rs");
+    assert_eq!(
+        (main["status"].as_str(), main["additions"].as_i64()),
+        (Some("modified"), Some(3))
+    );
+    assert_eq!(find("notes.txt")["status"].as_str(), Some("untracked"));
+    assert_eq!(find(".env")["status"].as_str(), Some("untracked"));
+
+    let (st, b) = viewer
+        .get(&format!("{base}/git/diff?path=src/main.rs"))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert!(
+        b["patch"]
+            .as_str()
+            .unwrap()
+            .contains("+    println!(\"hi\");")
+    );
+    let (_, b) = viewer.get(&format!("{base}/git/diff?path=notes.txt")).await;
+    assert!(b["patch"].as_str().unwrap().contains("+new"));
+    assert_eq!(
+        viewer.get(&format!("{base}/git/diff?path=.env")).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        viewer
+            .get(&format!("{base}/git/diff?path=README.md"))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Not a repository.
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    let (st, b) = viewer.get(&format!("{base}/git/status")).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("not_a_repo"))
+    );
+}
+
+/// Poll a task until `f` holds (the runner works in the background).
+async fn wait_task(c: &mut Client, id: i64, f: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..100 {
+        let (st, b) = c.get(&format!("/api/tasks/{id}")).await;
+        assert_eq!(st, StatusCode::OK, "{b}");
+        if f(&b) {
+            return b;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("task {id} never matched");
+}
+
+#[tokio::test]
+async fn background_tasks() {
+    use codeport_daemon::tasks;
+    let l = live_env().await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut ed2, ed2_id) = e.signed_in("erin", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    s.set_member(l.ws_id, ed2_id, Role::Editor).await.unwrap();
+    s.set_member(l.ws_id, viewer_id, Role::Viewer)
+        .await
+        .unwrap();
+    let dir = l.project.path();
+    git(dir, &["init", "-q"]);
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", "init"]);
+
+    let queue = |prompt: &str, worktree: bool| json!({"project_id": l.project_id, "prompt": prompt, "worktree": worktree});
+    assert_eq!(
+        viewer
+            .post("/api/workspaces/team/tasks", queue("x", false))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .post(
+            "/api/workspaces/team/tasks",
+            json!({"project_id": l.project_id, "prompt": "x",
+               "permission_mode": "bypassPermissions"}),
+        )
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("admin_required"))
+    );
+
+    // A plain task runs to its result and frees its process.
+    let (st, t) = ed
+        .post(
+            "/api/workspaces/team/tasks",
+            queue("Write the docs\nin detail", false),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{t}");
+    assert_eq!(
+        (t["status"].as_str(), t["title"].as_str()),
+        (Some("queued"), Some("Write the docs"))
+    );
+    let id = t["id"].as_i64().unwrap();
+    assert_eq!(tasks::tick(&e.state).await.unwrap(), 1);
+    let t = wait_task(&mut ed, id, |t| t["status"] == "succeeded").await;
+    assert_eq!(t["cost_usd"].as_f64(), Some(0.01));
+    let sid = t["session_id"].as_str().unwrap().to_owned();
+    for _ in 0..100 {
+        if e.state.live.get(&sid).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(
+        e.state.live.get(&sid).is_none(),
+        "process stopped after the result"
+    );
+    let (_, f) = ed.get("/api/me/tasks/finished?since=0").await;
+    assert_eq!(f["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ed2.get("/api/me/tasks/finished?since=0").await.1["tasks"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // The workspace cap holds the second task in the queue.
+    let ws = s.workspace_by_id(l.ws_id).await.unwrap().unwrap();
+    s.update_workspace(
+        ws.id,
+        &codeport_store::WorkspacePatch {
+            max_concurrent: Some(Some(1)),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let id1 = ed
+        .post("/api/workspaces/team/tasks", queue("hang", false))
+        .await
+        .1["id"]
+        .as_i64()
+        .unwrap();
+    let id2 = ed
+        .post("/api/workspaces/team/tasks", queue("ask-permission", false))
+        .await
+        .1["id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(tasks::tick(&e.state).await.unwrap(), 1);
+    wait_task(&mut ed, id1, |t| t["status"] == "running").await;
+    assert_eq!(
+        ed.get(&format!("/api/tasks/{id2}")).await.1["status"],
+        "queued"
+    );
+
+    // Only the creator (or an owner) may cancel.
+    assert_eq!(
+        ed2.post(&format!("/api/tasks/{id1}/cancel"), json!({}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        viewer
+            .post(&format!("/api/tasks/{id1}/cancel"), json!({}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .post(&format!("/api/tasks/{id1}/cancel"), json!({}))
+        .await;
+    assert_eq!(
+        (st, b["status"].as_str()),
+        (StatusCode::OK, Some("cancelled"))
+    );
+    assert_eq!(
+        ed.post(&format!("/api/tasks/{id1}/cancel"), json!({}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+
+    // The freed slot goes to the next task, which then waits for a permission answer.
+    let mut started = 0;
+    for _ in 0..100 {
+        started += tasks::tick(&e.state).await.unwrap();
+        if started > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(started, 1);
+    let t2 = wait_task(&mut viewer, id2, |t| t["needs_input"] == true).await;
+    assert_eq!(t2["can_manage"], false);
+    let (_, list) = viewer
+        .get("/api/workspaces/team/tasks?status=cancelled")
+        .await;
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+    ed.post(&format!("/api/tasks/{id2}/cancel"), json!({}))
+        .await;
+    s.update_workspace(
+        ws.id,
+        &codeport_store::WorkspacePatch {
+            max_concurrent: Some(None),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // A worktree task gets its own branch inside the project, hidden from git status.
+    let (_, t) = ed
+        .post("/api/workspaces/team/tasks", queue("in a worktree", true))
+        .await;
+    let wid = t["id"].as_i64().unwrap();
+    let mut started = 0;
+    for _ in 0..100 {
+        started += tasks::tick(&e.state).await.unwrap();
+        if started > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let t = wait_task(&mut ed, wid, |t| t["status"] == "succeeded").await;
+    let wt = std::path::PathBuf::from(t["worktree"].as_str().unwrap());
+    assert_eq!(
+        wt,
+        std::fs::canonicalize(dir)
+            .unwrap()
+            .join(format!(".codeport/worktrees/task-{wid}"))
+    );
+    assert_eq!(
+        t["branch"].as_str(),
+        Some(format!("codeport/task-{wid}").as_str())
+    );
+    assert!(wt.join("a.txt").exists());
+    std::fs::write(wt.join("a.txt"), "changed\n").unwrap();
+    let base = format!("/api/workspaces/team/projects/{}", l.project_id);
+    let (st, b) = viewer.get(&format!("{base}/git/status?task={wid}")).await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["files"][0]["path"], "a.txt");
+    let (_, b) = viewer.get(&format!("{base}/git/status")).await;
+    assert!(
+        b["files"].as_array().unwrap().is_empty(),
+        "worktrees are excluded: {b}"
+    );
+    assert_eq!(
+        ed2.send(
+            Method::DELETE,
+            &format!("/api/tasks/{wid}/worktree"),
+            json!({})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .send(
+            Method::DELETE,
+            &format!("/api/tasks/{wid}/worktree"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    assert!(!wt.exists());
+    assert_eq!(
+        viewer.get(&format!("{base}/git/status?task={wid}")).await.0,
+        StatusCode::CONFLICT
+    );
+
+    // Without a repository a worktree task fails with a reason.
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    let (_, t) = ed
+        .post("/api/workspaces/team/tasks", queue("again", true))
+        .await;
+    let fid = t["id"].as_i64().unwrap();
+    tasks::tick(&e.state).await.unwrap();
+    let t = wait_task(&mut ed, fid, |t| t["status"] == "failed").await;
+    assert!(
+        t["error"].as_str().unwrap().contains("git repository"),
+        "{t}"
+    );
+}

@@ -211,3 +211,98 @@ export function can(role: Role | null, isAdmin: boolean, action: "view" | "opera
   const need = { view: 1, operate: 2, manage: 3 }[action];
   return isAdmin || (role !== null && rank[role] >= need);
 }
+
+// ---- Files & changes (daemon/crates/api/src/routes/files.rs, git.rs)
+
+export interface TreeEntry {
+  name: string;
+  kind: "dir" | "file" | "symlink" | "other";
+  size: number | null;
+  modified: number | null;
+}
+
+export interface Tree {
+  path: string;
+  entries: TreeEntry[];
+  truncated: boolean;
+}
+
+export interface FileView {
+  path: string;
+  size: number;
+  modified: number | null;
+  binary: boolean;
+  truncated: boolean;
+  content: string | null;
+}
+
+export interface GitFile {
+  path: string;
+  orig_path: string | null;
+  status: "modified" | "added" | "deleted" | "renamed" | "copied" | "untracked" | "conflicted" | "type_changed";
+  staged: boolean;
+  additions: number | null;
+  deletions: number | null;
+}
+
+export interface GitStatus {
+  head: string | null;
+  branch: string | null;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  files: GitFile[];
+}
+
+export interface GitDiff {
+  path: string;
+  patch: string;
+  binary: boolean;
+  too_large: boolean;
+}
+
+// ---- Tasks & usage (daemon/crates/api/src/routes/tasks.rs)
+
+export type TaskStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
+
+export interface Task {
+  id: number;
+  workspace_id: number;
+  workspace?: string;
+  project_id: number;
+  project_name: string;
+  created_by: number | null;
+  created_by_name: string | null;
+  title: string;
+  prompt: string;
+  model: string | null;
+  permission_mode: string;
+  budget_usd: number | null;
+  use_worktree: boolean;
+  worktree: string | null;
+  branch: string | null;
+  session_id: string | null;
+  status: TaskStatus;
+  created_at: number;
+  started_at: number | null;
+  finished_at: number | null;
+  cost_usd: number | null;
+  duration_ms: number | null;
+  num_turns: number | null;
+  result: string | null;
+  error: string | null;
+  needs_input?: boolean;
+  can_manage?: boolean;
+}
+
+export interface UsageRow {
+  key: string | null;
+  sessions: number;
+  messages: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_usd: number | null;
+  sessions_without_cost: number;
+}

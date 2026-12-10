@@ -200,9 +200,10 @@ sessions  GET /api/workspaces/:ws/sessions ; GET /api/sessions/:sid
           POST /api/sessions ; POST /api/sessions/:sid/messages
           POST /api/sessions/:sid/permissions/:req ; POST /api/sessions/:sid/interrupt|stop
           SSE  GET /api/sessions/:sid/events   (Last-Event-ID resume; D24)
-files     GET /api/projects/:pid/tree ; /file ; /git/status ; /git/diff
-tasks     GET/POST /api/workspaces/:ws/tasks ; POST /api/tasks/:id/cancel ; GET /api/tasks/:id/logs
-usage     GET /api/usage?by=user|workspace|project
+files     GET /api/workspaces/:ws/projects/:pid/{tree,file,git/status,git/diff}?path=&task=
+tasks     GET/POST /api/workspaces/:ws/tasks ; GET /api/tasks/:id ; POST /api/tasks/:id/cancel
+          DELETE /api/tasks/:id/worktree ; GET /api/me/tasks/finished?since=   (logs = the task's session)
+usage     GET /api/workspaces/:ws/usage?by=user|project|day&days= ; GET /api/admin/usage?by=…|workspace
 ```
 
 ### 4.5 UI screens
