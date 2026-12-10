@@ -7,7 +7,8 @@ import { daemonUrl } from "@/lib/daemon";
  *
  * - The upstream host always comes from config, never from the request.
  * - Only an allowlist of headers is forwarded in each direction.
- * WebSockets (/ws/*) are not proxied here; see docs/DEPLOY.md.
+ * - Responses stream through, so Server-Sent Events (/api/sessions/:id/events)
+ *   work; the upstream request is aborted when the browser disconnects.
  */
 
 const FORWARD_REQUEST_HEADERS = [
@@ -17,6 +18,8 @@ const FORWARD_REQUEST_HEADERS = [
   "cf-access-jwt-assertion",
   "content-type",
   "cookie",
+  // SSE reconnects resume from the last event the browser saw.
+  "last-event-id",
   "origin",
   "sec-fetch-site",
   "user-agent",
@@ -31,6 +34,7 @@ const FORWARD_RESPONSE_HEADERS = [
   "location",
   "retry-after",
   "set-cookie",
+  "x-accel-buffering",
 ];
 
 async function forward(req: NextRequest, ctx: RouteContext<"/api/[...path]">): Promise<Response> {
@@ -62,6 +66,7 @@ async function forward(req: NextRequest, ctx: RouteContext<"/api/[...path]">): P
       ...(hasBody ? { duplex: "half" } : {}),
       redirect: "manual",
       cache: "no-store",
+      signal: req.signal,
     } as RequestInit);
   } catch {
     return Response.json({ error: "daemon_unavailable" }, { status: 502 });

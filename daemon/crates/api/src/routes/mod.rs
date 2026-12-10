@@ -3,7 +3,9 @@
 pub mod admin;
 pub mod auth;
 pub mod folders;
+pub mod live;
 pub mod me;
+pub mod sessions;
 pub mod workspaces;
 
 use crate::state::AppState;
@@ -92,6 +94,21 @@ pub fn api() -> Router<AppState> {
         .route(
             "/workspaces/{slug}/projects",
             get(folders::workspace_projects),
+        )
+        .route("/workspaces/{slug}/sessions", get(sessions::list))
+        // Claude sessions
+        .route("/sessions/{sid}", get(sessions::get))
+        .route(
+            "/sessions/{sid}/messages",
+            get(sessions::history).post(live::send),
+        )
+        .route("/sessions", post(live::create))
+        .route("/sessions/{sid}/events", get(live::events))
+        .route("/sessions/{sid}/interrupt", post(live::interrupt))
+        .route("/sessions/{sid}/stop", post(live::stop))
+        .route(
+            "/sessions/{sid}/permissions/{request_id}",
+            post(live::answer),
         )
         .route(
             "/workspaces/{slug}/projects/{project_id}",

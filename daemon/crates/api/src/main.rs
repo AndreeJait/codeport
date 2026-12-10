@@ -63,10 +63,18 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         LimitConfig::default(),
     );
     codeport_daemon::spawn_housekeeping(state.clone());
+    state.live.clone().spawn_reaper();
+    if let Some(indexer) = state.indexer.clone() {
+        let every = std::time::Duration::from_secs(config.index_interval_secs.unsigned_abs());
+        indexer.spawn(every);
+    } else {
+        tracing::warn!("no CLAUDE_CONFIG_DIR or HOME: session history is not indexed");
+    }
 
     let listener = TcpListener::bind(config.bind).await?;
     tracing::info!(addr = %listener.local_addr()?, version = env!("CARGO_PKG_VERSION"), mode = config.access_mode.as_str(), "codeport daemon listening");
 
+    let state_for_shutdown = state.clone();
     axum::serve(
         listener,
         codeport_daemon::app(state).into_make_service_with_connect_info::<SocketAddr>(),
@@ -74,6 +82,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     .with_graceful_shutdown(shutdown_signal())
     .await?;
 
+    state_for_shutdown.live.stop_all();
     store.close().await;
     tracing::info!("codeport daemon stopped");
     Ok(())

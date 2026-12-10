@@ -6,6 +6,7 @@ import { FolderGit2 } from "lucide-react";
 import { useSession } from "@/components/app/session";
 import { useWorkspace } from "@/components/app/use-workspace";
 import { PageHeader } from "@/components/app/form";
+import { SessionList } from "@/components/session/session-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +27,7 @@ export default function WorkspacePage() {
           </Button>
         )}
       </PageHeader>
+      <SessionList ws={ws} projects={projects} canOperate={can(ws.role, me.is_admin, "operate")} isAdmin={me.is_admin} />
       <Card>
         <CardHeader>
           <CardTitle>Projects</CardTitle>

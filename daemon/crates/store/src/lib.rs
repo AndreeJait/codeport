@@ -2,6 +2,7 @@
 //! settings and audit log. Claude transcripts are not stored here.
 
 pub mod audit;
+pub mod claude_sessions;
 pub mod folders;
 pub mod sessions;
 pub mod settings;
@@ -9,6 +10,7 @@ pub mod users;
 pub mod workspaces;
 
 pub use audit::{AuditEntry, AuditQuery, NewAudit};
+pub use claude_sessions::{ClaudeSession, FileStamp, IndexedSession, WorkspaceSession};
 pub use folders::{Project, Root};
 pub use sessions::{AuthSession, NewSession};
 pub use users::{NewUser, User};
@@ -167,6 +169,9 @@ mod tests {
         "auth_sessions",
         "projects",
         "recovery_codes",
+        "session_origins",
+        "session_prompts",
+        "sessions_index",
         "settings",
         "users",
         "workspace_members",

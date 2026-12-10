@@ -217,3 +217,127 @@ async fn audit_filters_and_pages() {
     assert_eq!(page2.len(), 2);
     assert_eq!(page2[1].action, "auth.login.ok");
 }
+
+fn indexed(id: &str, cwd: &str, last: i64) -> codeport_store::IndexedSession {
+    codeport_store::IndexedSession {
+        session_id: id.into(),
+        jsonl_path: format!("/c/projects/x/{id}.jsonl"),
+        cwd: Some(cwd.into()),
+        title: Some(format!("title {id}")),
+        last_activity: Some(last),
+        message_count: 2,
+        file_size: 10,
+        file_mtime_ms: 1000,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn session_index_maps_cwd_to_workspace_projects() {
+    let s = store().await;
+    let root = s.create_root("/srv", "").await.unwrap();
+    let app = s.create_project(root.id, "/srv/app", "app").await.unwrap();
+    let lib = s
+        .create_project(root.id, "/srv/app/lib", "lib")
+        .await
+        .unwrap();
+    let other = s
+        .create_project(root.id, "/srv/other", "other")
+        .await
+        .unwrap();
+    let ws = s.create_workspace("Team", "team").await.unwrap();
+    for p in [&app, &lib] {
+        s.assign_project(ws.id, p.id).await.unwrap();
+    }
+
+    s.upsert_indexed_session(&indexed("s1", "/srv/app", 10))
+        .await
+        .unwrap();
+    s.upsert_indexed_session(&indexed("s2", "/srv/app/lib/src", 30))
+        .await
+        .unwrap();
+    s.upsert_indexed_session(&indexed("s3", "/srv/application", 20))
+        .await
+        .unwrap(); // not a prefix match
+    s.upsert_indexed_session(&indexed("s4", "/srv/other", 40))
+        .await
+        .unwrap();
+
+    let all = s.workspace_sessions(ws.id, None, 50, 0).await.unwrap();
+    let ids: Vec<_> = all
+        .iter()
+        .map(|w| (w.session.session_id.as_str(), w.project_id))
+        .collect();
+    // s2 is in nested projects: the innermost (lib) wins.
+    assert_eq!(ids, [("s2", lib.id), ("s1", app.id)]);
+    let only_app = s
+        .workspace_sessions(ws.id, Some(app.id), 50, 0)
+        .await
+        .unwrap();
+    assert_eq!(only_app.len(), 2, "app also contains lib's folder");
+    assert_eq!(
+        s.workspace_sessions(ws.id, None, 1, 1).await.unwrap()[0]
+            .session
+            .session_id,
+        "s1"
+    );
+
+    assert_eq!(
+        s.workspaces_for_cwd("/srv/app/lib/src").await.unwrap(),
+        [(ws.id, lib.id), (ws.id, app.id)]
+    );
+    assert!(s.workspaces_for_cwd("/srv/other").await.unwrap().is_empty());
+    let _ = other;
+
+    // Origins are Codeport's own and survive re-indexing.
+    let u = user(&s, "alice", false).await;
+    assert_eq!(s.claude_session("s1").await.unwrap().unwrap().origin, "cli");
+    s.set_session_origin("s1", "web", Some(u), Some(ws.id))
+        .await
+        .unwrap();
+    assert!(s.set_session_origin("s1", "cli", None, None).await.is_err());
+    let mut again = indexed("s1", "/srv/app", 50);
+    again.title = Some("renamed".into());
+    s.upsert_indexed_session(&again).await.unwrap();
+    let got = s.claude_session("s1").await.unwrap().unwrap();
+    assert_eq!(
+        (
+            got.origin.as_str(),
+            got.started_by.as_deref(),
+            got.title.as_deref()
+        ),
+        ("web", Some("alice"), Some("renamed"))
+    );
+
+    // Prompts link to the uuid the CLI echoed, once each.
+    let p1 = s.record_prompt("s1", u).await.unwrap();
+    let p2 = s.record_prompt("s1", u).await.unwrap();
+    s.record_prompt("s1", u).await.unwrap(); // never echoed
+    s.link_prompt(p1, "m1").await.unwrap();
+    s.link_prompt(p1, "m9").await.unwrap(); // already linked: ignored
+    s.link_prompt(p2, "m1").await.unwrap(); // uuid taken: ignored
+    s.link_prompt(p2, "m2").await.unwrap();
+    let mut senders = s.prompt_senders("s1").await.unwrap();
+    senders.sort();
+    assert_eq!(
+        senders,
+        [("m1".into(), "alice".into()), ("m2".into(), "alice".into())]
+    );
+
+    // A disabled root hides its sessions.
+    s.update_root(root.id, None, Some(false)).await.unwrap();
+    assert!(
+        s.workspace_sessions(ws.id, None, 50, 0)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(s.workspaces_for_cwd("/srv/app").await.unwrap().is_empty());
+    s.update_root(root.id, None, Some(true)).await.unwrap();
+
+    assert_eq!(s.indexed_file_stamps().await.unwrap().len(), 4);
+    s.delete_indexed_path("/c/projects/x/s1.jsonl")
+        .await
+        .unwrap();
+    assert!(s.claude_session("s1").await.unwrap().is_none());
+}

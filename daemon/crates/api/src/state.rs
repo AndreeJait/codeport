@@ -3,6 +3,8 @@
 use crate::{
     config::{AccessMode, Config},
     error::{ApiError, ApiResult},
+    indexer::Indexer,
+    live::{ManagerConfig, SessionManager},
 };
 use codeport_auth::{cf_access::CfAccess, secretbox::SecretBox};
 use codeport_store::{NewAudit, Store, User, settings};
@@ -83,6 +85,10 @@ pub struct AppState {
     pub secrets: SecretBox,
     pub limits: Arc<Limits>,
     pub cf_access: Option<Arc<CfAccess>>,
+    /// Transcript indexer; `None` when no Claude config folder is configured.
+    pub indexer: Option<Arc<Indexer>>,
+    /// Running `claude` processes.
+    pub live: Arc<SessionManager>,
 }
 
 impl AppState {
@@ -91,7 +97,37 @@ impl AppState {
             .cf_access
             .as_ref()
             .map(|c| Arc::new(CfAccess::new(&c.team_domain, &c.aud)));
+        let indexer = config
+            .claude_config_dir
+            .as_deref()
+            .map(|dir| Arc::new(Indexer::new(dir, store.clone())));
+        let live = Arc::new(
+            SessionManager::new(
+                ManagerConfig {
+                    program: config.claude_bin.clone(),
+                    idle_timeout: std::time::Duration::from_secs(
+                        config.claude_idle_minutes.unsigned_abs() * 60,
+                    ),
+                    max_live: usize::try_from(config.max_live_sessions).unwrap_or(8),
+                    ..ManagerConfig::default()
+                },
+                indexer.clone(),
+            )
+            .with_echo_hook({
+                let store = store.clone();
+                Arc::new(move |prompt_id, uuid| {
+                    let store = store.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = store.link_prompt(prompt_id, &uuid).await {
+                            tracing::warn!(error = %e, "could not link prompt to transcript");
+                        }
+                    });
+                })
+            }),
+        );
         Self {
+            live,
+            indexer,
             store,
             config: Arc::new(config),
             secrets,

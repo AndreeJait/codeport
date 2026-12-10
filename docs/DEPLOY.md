@@ -113,7 +113,7 @@ Field names follow the Komodo v2 docs. Check them against your Komodo version be
 3. Set `COMPOSE_PROFILES=tunnel`, `CLOUDFLARE_TUNNEL_TOKEN=[[CLOUDFLARE_TUNNEL_TOKEN]]`, `ACCESS_MODE=public`, `PUBLIC_URL=https://codeport.example.com`, and keep `CODEPORT_WEB_BIND=127.0.0.1`.
 4. Strongly recommended: a **Cloudflare Access** policy on the hostname (email OTP / SSO) and a WAF rate limit on `/api/auth/*`. With Access in place, set `CF_ACCESS_TEAM_DOMAIN` and `CF_ACCESS_AUD` (the application's *Audience tag*) so the daemon rejects any request that did not pass Access.
 
-> WebSockets (live chat, from P3) will be routed by an extra ingress rule `/ws/*` → `http://daemon:8787`. This doc will be updated when that lands.
+> Live chat uses Server-Sent Events on `/api/sessions/:id/events`, which go through the web app like every other API call: no extra ingress rule is needed.
 
 ## 6. Security checklist
 - [ ] The daemon has **no** published port (default).

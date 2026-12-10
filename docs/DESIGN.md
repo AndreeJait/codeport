@@ -132,7 +132,7 @@ Self-signup, email-based password reset, SSO (possible later via Cloudflare Acce
 ```
  Browser ──HTTPS──▶ Cloudflare ──tunnel──▶ ┌────────────── docker compose (Komodo stack) ──────────────┐
                                            │ cloudflared ──▶ web (Next.js :3000)                       │
-                                           │                   │  /api, /ws proxied (internal network) │
+                                           │                   │  /api (incl. SSE) proxied (internal)  │
                                            │                   ▼                                       │
                                            │                daemon (Rust/axum :8787, not published)    │
                                            │                 ├─ Auth/RBAC, Workspaces, Settings        │
@@ -156,7 +156,7 @@ Crates: `axum`, `tokio`, `tower-http`, `sqlx` (SQLite, migrations), `notify`, `g
 - **Who started what:** each session records the user who started it. Messages from other editors are allowed and attributed in our DB.
 
 ### 4.2 Next.js app
-App Router, TypeScript, Tailwind + shadcn/ui, TanStack Query, WebSocket hook, `@monaco-editor/react` (viewer and diff), `react-markdown` + `shiki`. Built as `output: "standalone"` for a small image. Holds no secrets and no business logic: it is UI plus a proxy to the daemon.
+App Router, TypeScript, Tailwind + shadcn/ui, TanStack Query, an EventSource (SSE) hook for live sessions, `@monaco-editor/react` (viewer and diff), `react-markdown` + `shiki`. Built as `output: "standalone"` for a small image. Holds no secrets and no business logic: it is UI plus a proxy to the daemon.
 
 ### 4.3 Data model (SQLite)
 Migrations live in `daemon/crates/store/migrations/` and are embedded in the binary and applied at startup. The DB is `$CODEPORT_DATA_DIR/codeport.db` (WAL, foreign keys on, STRICT tables, timestamps as unix seconds, files 0600). Tables under `-- later phases --` come with P3/P4.
@@ -199,7 +199,7 @@ workspace GET/POST /api/workspaces ; GET/PATCH/DELETE /api/workspaces/:slug
 sessions  GET /api/workspaces/:ws/sessions ; GET /api/sessions/:sid
           POST /api/sessions ; POST /api/sessions/:sid/messages
           POST /api/sessions/:sid/permissions/:req ; POST /api/sessions/:sid/interrupt|stop
-          WS   /ws/sessions/:sid
+          SSE  GET /api/sessions/:sid/events   (Last-Event-ID resume; D24)
 files     GET /api/projects/:pid/tree ; /file ; /git/status ; /git/diff
 tasks     GET/POST /api/workspaces/:ws/tasks ; POST /api/tasks/:id/cancel ; GET /api/tasks/:id/logs
 usage     GET /api/usage?by=user|workspace|project
