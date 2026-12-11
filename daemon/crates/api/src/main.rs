@@ -88,6 +88,9 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         secrets,
         LimitConfig::default(),
     );
+    if let Err(e) = codeport_daemon::push::start(&state).await {
+        tracing::error!(error = %e, "push notifications are unavailable");
+    }
     codeport_daemon::spawn_housekeeping(state.clone());
     codeport_daemon::backup::spawn(
         store.clone(),

@@ -91,6 +91,8 @@ pub struct AppState {
     pub live: Arc<SessionManager>,
     /// Wakes the background task runner.
     pub tasks: Arc<crate::tasks::TaskQueue>,
+    /// Web Push notifications (inert until `push::start`).
+    pub push: Arc<crate::push::Push>,
 }
 
 impl AppState {
@@ -103,6 +105,7 @@ impl AppState {
             .claude_config_dir
             .as_deref()
             .map(|dir| Arc::new(Indexer::new(dir, store.clone())));
+        let push = Arc::new(crate::push::Push::new(&config));
         let live = Arc::new(
             SessionManager::new(
                 ManagerConfig {
@@ -126,6 +129,7 @@ impl AppState {
                     });
                 })
             })
+            .with_notice_hook(push.hook())
             .with_echo_hook({
                 let store = store.clone();
                 Arc::new(move |prompt_id, uuid| {
@@ -140,6 +144,7 @@ impl AppState {
         );
         Self {
             live,
+            push,
             tasks: Arc::default(),
             indexer,
             store,

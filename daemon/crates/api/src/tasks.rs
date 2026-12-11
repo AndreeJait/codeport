@@ -76,7 +76,9 @@ pub async fn tick(state: &AppState) -> Result<usize, codeport_store::StoreError>
                     error: Some(&error),
                     ..Default::default()
                 };
-                state.store.finish_task(task.id, &o).await?;
+                if state.store.finish_task(task.id, &o).await? {
+                    crate::push::task_ended(state, task.id).await;
+                }
             }
         }
     }
@@ -155,7 +157,8 @@ async fn start(state: &AppState, task: &Task) -> Result<bool, String> {
         .map_err(db)?;
     // Subscribe before prompting so no event is missed.
     let sub = live.subscribe(None);
-    live.send_prompt(user_id, &task.prompt, Some(prompt_id))
+    // Quiet: this turn's end is reported as the task's end, not as a reply.
+    live.send_prompt_with(user_id, &task.prompt, Some(prompt_id), true)
         .map_err(|e| e.to_string())?;
     state
         .audit(
@@ -378,8 +381,10 @@ async fn watch(state: AppState, task_id: i64, live: Arc<LiveSession>, sub: Subsc
             state.store.finish_task(task_id, &o).await
         }
     };
-    if let Err(e) = saved {
-        tracing::error!(task = task_id, error = %e, "could not save the task's outcome");
+    match saved {
+        Ok(true) => crate::push::task_ended(&state, task_id).await,
+        Ok(false) => {} // cancelled meanwhile: the user did that themselves
+        Err(e) => tracing::error!(task = task_id, error = %e, "could not save the task's outcome"),
     }
     live.stop(); // free the slot; a follow-up message resumes the session
     state.tasks.kick();

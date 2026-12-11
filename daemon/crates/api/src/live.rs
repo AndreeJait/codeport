@@ -134,6 +134,12 @@ struct Inner {
     awaiting_echo: VecDeque<(String, Option<i64>)>,
     /// The process's running cost total, as last reported by a `result`.
     reported_cost: f64,
+    /// Who sent the latest prompt: notices about this turn go to them.
+    prompter: Option<i64>,
+    /// When the current turn's first prompt was sent.
+    turn_started: Option<Instant>,
+    /// The current turn is reported elsewhere (a task): no turn notice.
+    turn_quiet: bool,
 }
 
 /// Environment variables Claude must not see: Codeport's own settings and
@@ -157,6 +163,28 @@ pub type EchoHook = Arc<dyn Fn(i64, String) + Send + Sync>;
 /// Called after a turn with the cost it added: (session id, USD).
 pub type CostHook = Arc<dyn Fn(&str, f64) + Send + Sync>;
 
+/// Something the user who drives a session may want to hear about while away.
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub session_id: String,
+    pub workspace_id: i64,
+    pub cwd: PathBuf,
+    /// The user who sent the latest prompt (else who started the process).
+    pub user_id: i64,
+    pub kind: NoticeKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum NoticeKind {
+    /// Claude asked for permission. It may be answered before anyone is told.
+    Permission { request_id: String, tool: String },
+    /// A turn ended after `elapsed`.
+    TurnDone { elapsed: Duration, ok: bool },
+}
+
+/// Receives [`Notice`]s. Called with the session's lock released.
+pub type NoticeHook = Arc<dyn Fn(Notice) + Send + Sync>;
+
 /// A running `claude` process.
 pub struct LiveSession {
     pub id: String,
@@ -174,6 +202,7 @@ pub struct LiveSession {
     inner: Mutex<Inner>,
     echo_hook: Option<EchoHook>,
     cost_hook: Option<CostHook>,
+    notice_hook: Option<NoticeHook>,
 }
 
 impl std::fmt::Debug for LiveSession {
@@ -237,6 +266,23 @@ impl LiveSession {
     fn publish_state_locked(&self, inner: &mut Inner) {
         let state = self.view_locked(inner);
         self.publish_locked(inner, EventBody::State { state });
+    }
+
+    fn notice_locked(&self, inner: &Inner, kind: NoticeKind) -> Notice {
+        Notice {
+            session_id: self.id.clone(),
+            workspace_id: self.workspace_id,
+            cwd: self.cwd.clone(),
+            user_id: inner.prompter.unwrap_or(self.started_by),
+            kind,
+        }
+    }
+
+    /// Hand a notice to the hook. Call without holding the lock.
+    fn notify(&self, notice: Notice) {
+        if let Some(hook) = &self.notice_hook {
+            hook(notice);
+        }
     }
 
     pub fn view(&self) -> StateView {
@@ -306,12 +352,29 @@ impl LiveSession {
         text: &str,
         prompt_id: Option<i64>,
     ) -> Result<(), LiveError> {
+        self.send_prompt_with(user_id, text, prompt_id, false)
+    }
+
+    /// [`Self::send_prompt`]; `quiet` skips the notice when this turn ends
+    /// (the task runner reports it instead).
+    pub fn send_prompt_with(
+        &self,
+        user_id: i64,
+        text: &str,
+        prompt_id: Option<i64>,
+        quiet: bool,
+    ) -> Result<(), LiveError> {
         let mut inner = self.lock();
         if !inner.alive {
             return Err(LiveError::Gone);
         }
         self.write(&protocol::user_message(text))?;
         inner.awaiting_echo.push_back((text.to_owned(), prompt_id));
+        inner.prompter = Some(user_id);
+        if inner.turn_started.is_none() {
+            inner.turn_started = Some(Instant::now());
+            inner.turn_quiet = quiet;
+        }
         inner.busy = true;
         inner.last_activity = Instant::now();
         self.publish_locked(
@@ -422,6 +485,7 @@ pub struct SessionManager {
     indexer: Option<Arc<Indexer>>,
     echo_hook: Option<EchoHook>,
     cost_hook: Option<CostHook>,
+    notice_hook: Option<NoticeHook>,
 }
 
 impl std::fmt::Debug for SessionManager {
@@ -444,6 +508,7 @@ impl SessionManager {
             indexer,
             echo_hook: None,
             cost_hook: None,
+            notice_hook: None,
         }
     }
 
@@ -451,6 +516,11 @@ impl SessionManager {
     #[must_use]
     pub fn with_cost_hook(mut self, hook: CostHook) -> Self {
         self.cost_hook = Some(hook);
+        self
+    }
+
+    pub fn with_notice_hook(mut self, hook: NoticeHook) -> Self {
+        self.notice_hook = Some(hook);
         self
     }
 
@@ -525,9 +595,13 @@ impl SessionManager {
                 exit_code: None,
                 awaiting_echo: VecDeque::new(),
                 reported_cost: 0.0,
+                prompter: None,
+                turn_started: None,
+                turn_quiet: false,
             }),
             echo_hook: self.echo_hook.clone(),
             cost_hook: self.cost_hook.clone(),
+            notice_hook: self.notice_hook.clone(),
         });
         tracing::info!(session = %session.id, pid, resume = spec.launch.resume, "claude started");
 
@@ -705,8 +779,18 @@ fn handle_output(s: &LiveSession, data: Value, indexer: Option<&Indexer>) {
             s.publish_state_locked(&mut inner);
         }
         Event::Permission(req) => {
+            let kind = NoticeKind::Permission {
+                request_id: req.request_id.clone(),
+                tool: req
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| req.tool_name.clone()),
+            };
             inner.pending.insert(req.request_id.clone(), req);
             s.publish_state_locked(&mut inner);
+            let notice = s.notice_locked(&inner, kind);
+            drop(inner);
+            s.notify(notice);
         }
         Event::PermissionCancelled { request_id } => {
             if inner.pending.remove(&request_id).is_some() {
@@ -721,10 +805,23 @@ fn handle_output(s: &LiveSession, data: Value, indexer: Option<&Indexer>) {
                 s.publish_state_locked(&mut inner);
             }
         }
-        Event::Result { cost_usd, .. } => {
+        Event::Result {
+            cost_usd, is_error, ..
+        } => {
             inner.busy = false;
             inner.pending.clear();
             s.publish_state_locked(&mut inner);
+            let started = inner.turn_started.take();
+            let quiet = std::mem::take(&mut inner.turn_quiet);
+            let notice = (!quiet).then(|| {
+                s.notice_locked(
+                    &inner,
+                    NoticeKind::TurnDone {
+                        elapsed: started.map_or(Duration::ZERO, |t| t.elapsed()),
+                        ok: !is_error,
+                    },
+                )
+            });
             // `total_cost_usd` is the process's running total: record the increase.
             let added = cost_usd
                 .filter(|c| c.is_finite() && *c > inner.reported_cost)
@@ -736,6 +833,9 @@ fn handle_output(s: &LiveSession, data: Value, indexer: Option<&Indexer>) {
             drop(inner);
             if let (Some(d), Some(hook)) = (added, &s.cost_hook) {
                 hook(&s.id, d);
+            }
+            if let Some(n) = notice {
+                s.notify(n);
             }
             if let Some(ix) = indexer {
                 ix.kick(); // the transcript changed
