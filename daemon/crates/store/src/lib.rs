@@ -2,6 +2,7 @@
 //! settings and audit log. Claude transcripts are not stored here.
 
 pub mod audit;
+pub mod automation;
 pub mod claude_sessions;
 pub mod folders;
 pub mod push;
@@ -13,6 +14,7 @@ pub mod users;
 pub mod workspaces;
 
 pub use audit::{AuditEntry, AuditQuery, NewAudit};
+pub use automation::{Preset, Schedule, Webhook};
 pub use claude_sessions::{ClaudeSession, FileStamp, IndexedSession, WorkspaceSession};
 pub use folders::{Project, Root};
 pub use push::{NewPushSubscription, PushPrefs, PushSubscription};
@@ -205,6 +207,7 @@ mod tests {
         "push_prefs",
         "push_subscriptions",
         "recovery_codes",
+        "schedules",
         "session_costs",
         "session_origins",
         "session_prompts",
@@ -212,6 +215,7 @@ mod tests {
         "settings",
         "tasks",
         "users",
+        "webhooks",
         "workspace_members",
         "workspace_projects",
         "workspaces",

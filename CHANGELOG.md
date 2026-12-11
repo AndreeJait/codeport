@@ -7,6 +7,9 @@ All notable changes to Codeport are listed here. The format follows [Keep a Chan
 ### Added
 - Push notifications (Web Push with VAPID, RFC 8291 encryption) when a task ends, Claude waits for a permission answer, or a long reply finishes. Per-device opt-in and per-user event choices in Account → Notifications; payloads carry no prompts or output.
 - Installable app (web app manifest, icons, service worker); iPhone and iPad get push from the home-screen app.
+- Scheduled tasks: run a prompt on a cron schedule in any IANA timezone, with a preview of the next runs, overlap protection and *Run now*.
+- Webhooks: start a task from n8n, CI or a script with a per-webhook token (stored hashed), a prompt template with `{{input}}`, a status URL and an optional callback when the task ends.
+- Schedules and webhooks run as their creator, whose access is checked again on every run.
 
 ## [0.1.0] - 2026-12-11
 

@@ -1,5 +1,6 @@
 //! Codeport daemon: HTTP API.
 
+pub mod automation;
 pub mod backup;
 pub mod bootstrap;
 pub mod cli;

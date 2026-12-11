@@ -13,7 +13,12 @@ codeport-claude = { path = "../claude" }
 codeport-store = { path = "../store" }
 axum = { version = "0.8.9", features = ["macros"] }
 base64 = "0.23.1"
+croner = { version = "5.0.2", default-features = false, features = ["std", "jiff"] }
+# Bundled IANA time zone data, so schedules work without tzdata in the image.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 sha2 = "0.11.0"
+subtle = "2.6.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 governor = "0.10.4"
 thiserror = "2.0.21"

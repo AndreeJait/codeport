@@ -156,6 +156,7 @@ Give the **editor** role only to people you would give a shell on the server. Vi
 - [ ] Only the folders Claude needs are under `CODEPORT_PROJECTS_ROOT`.
 - [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon (`compose.docker.yml` not used) unless every editor is trusted with root on the host.
 - [ ] `GH_TOKEN`, if set, is a fine-grained token limited to the repositories Claude may push to.
+- [ ] Webhooks use `acceptEdits` or stricter, and their tokens live only in the calling tool (see §11).
 - [ ] Off-host copies of `~/.codeport/data/backups` **and** `~/.codeport/data/secret.key` (see §7).
 
 ## 7. Backups and restore
@@ -252,3 +253,35 @@ Codeport can notify your phone or computer when a task ends, when Claude waits f
 - **With Cloudflare Access:** browsers fetch the app manifest without cookies. Add a second Access application (or policy) with action **Bypass** for the paths `/manifest.webmanifest` and `/icons/*` on your hostname, or installing the app may fail. These files contain nothing private.
 - **Keys:** the daemon creates its push key on first start and stores it encrypted with `secret.key`. If `secret.key` is lost, a new push key is created and every device has to turn notifications on again.
 
+
+## 11. Schedules and webhooks
+Each workspace's **Automation** tab starts background tasks without anyone clicking *New task*. Both kinds queue an ordinary task (same queue, worktree, permission mode, budget and notifications as one you start by hand), and you see it on the Tasks board labelled *Scheduled: …* or *Webhook: …*.
+
+**Who it runs as.** A schedule or webhook runs as the person who created it. On every run Codeport checks again that this person is still active and still an editor or owner of the workspace (or an admin), that the project is still assigned and that its folder is still allowed. If not, the run is skipped and the reason is shown. Editors and owners can create them; the creator and workspace owners can edit or delete them.
+
+### Schedules
+- **When:** a standard 5-field cron expression (`minute hour day-of-month month day-of-week`, e.g. `0 9 * * 1-5`) or an alias like `@daily`, in an IANA timezone (e.g. `Europe/Berlin`; the dialog defaults to your browser's). Runs must be at least 5 minutes apart. The dialog shows the next runs as you type.
+- **Missed runs:** if the server was down, all missed runs become one run when it is back; the next run is then counted from that moment.
+- **No pile-up:** a run is skipped while the schedule's previous task is still queued or running.
+- **Run now** queues a run straight away, with the same checks.
+
+### Webhooks
+A webhook gives another tool (n8n, CI, a script) a URL and a secret token to start a task.
+
+```sh
+curl -X POST https://codeport.example.com/api/hooks/<id> \
+  -H 'Authorization: Bearer cpwh_…' \
+  -H 'Content-Type: application/json' \
+  -d '{"input": "Issue #42: login button does nothing on Safari", "callback_url": "https://n8n.example.com/webhook/codeport"}'
+```
+
+- **Body** (all optional): `input` (text for the prompt), `title` (task title), `callback_url` (see below). An empty body runs the prompt template as it is.
+- **Prompt:** `{{input}}` in the webhook's prompt template is replaced by the input; without it, the input is added after the template; with no template, the input is the whole prompt.
+- **Reply:** `202` with `task_id` and a `status_url` (`GET`, same token) to poll. Errors: `401` wrong token, `403` webhook disabled, `429` too many runs queued or running (*Most runs at once*, default 3) or too many failed tokens from one IP, `409` the run-as checks failed.
+- **Callback:** if `callback_url` is given, Codeport POSTs the outcome as JSON (`id`, `status`, `result` with Claude's final reply, `error`, `cost_usd`, `branch`, `session_id` and timestamps; the same as the status URL returns) when the task ends, with the headers `X-Codeport-Webhook` and `X-Codeport-Task`. Up to 3 attempts, no redirects followed.
+- **Token:** shown once when you create the webhook or *Rotate token*; Codeport keeps only a hash. Store it in your tool's credentials (in n8n: an HTTP Request node with *Header Auth* `Authorization: Bearer …`).
+- **n8n example:** a *Webhook* or *Schedule* trigger → *HTTP Request* (POST, URL and header as above, JSON body `{"input": "{{ $json.body.text }}"}`) → optionally a second n8n *Webhook* node as the `callback_url` to continue the workflow when Claude is done.
+
+**Security.** Whoever holds the token decides what Claude reads, so treat webhook input like any untrusted text: it can try to talk Claude into running commands. Keep webhooks on `acceptEdits` or a stricter mode (permission prompts then wait for a person), use a worktree, give them their own budget, and rotate the token if it leaks.
+
+**With Cloudflare Access:** webhook calls carry no Access cookie. Either add an Access application with action **Bypass** for the path `/api/hooks/*` (the webhook token is then the only check, and the daemon skips its Access-token check for that path), or give the calling tool an Access **service token** and allow it in a *Service Auth* policy. The WAF rule from §5 does not cover `/api/hooks/`; add a similar rate limit there if the hostname is public.

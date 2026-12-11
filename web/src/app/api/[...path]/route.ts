@@ -47,6 +47,11 @@ async function forward(req: NextRequest, ctx: RouteContext<"/api/[...path]">): P
     const value = req.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
+  // Webhook calls authenticate with a bearer token; no other route takes one.
+  if (path[0] === "hooks") {
+    const auth = req.headers.get("authorization");
+    if (auth !== null) headers.set("authorization", auth);
+  }
   // Client IP for rate limiting; the daemon decides which proxy headers to trust.
   for (const name of ["cf-connecting-ip", "x-forwarded-for"]) {
     const value = req.headers.get(name);

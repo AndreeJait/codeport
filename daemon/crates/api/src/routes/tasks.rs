@@ -155,6 +155,7 @@ pub async fn create(
             permission_mode: &r.permission_mode,
             budget_usd: r.max_budget_usd,
             use_worktree: body.worktree,
+            ..NewTask::default()
         })
         .await?;
     state
@@ -235,6 +236,7 @@ pub async fn cancel(
     {
         live.stop();
     }
+    tokio::spawn(crate::automation::task_ended(state.clone(), id));
     state
         .audit(
             Some(a.user.id),

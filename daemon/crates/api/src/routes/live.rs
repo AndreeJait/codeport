@@ -172,7 +172,7 @@ fn live_stream(
 // ---------------------------------------------------------------- actions
 
 /// Longest prompt accepted.
-const MAX_PROMPT_CHARS: usize = 100_000;
+pub const MAX_PROMPT_CHARS: usize = 100_000;
 
 impl From<LiveError> for ApiError {
     fn from(e: LiveError) -> Self {
@@ -249,6 +249,11 @@ fn launch(
 
 /// Check run options for `a` in `ws`, applying the workspace's defaults.
 pub fn resolve(a: &Authed, ws: &Workspace, o: &RunOptions) -> ApiResult<Resolved> {
+    resolve_for(a.user.is_admin, ws, o)
+}
+
+/// [`resolve`] for a user who is not making a request (schedules, webhooks).
+pub fn resolve_for(is_admin: bool, ws: &Workspace, o: &RunOptions) -> ApiResult<Resolved> {
     let mode_raw = o
         .permission_mode
         .as_deref()
@@ -256,7 +261,7 @@ pub fn resolve(a: &Authed, ws: &Workspace, o: &RunOptions) -> ApiResult<Resolved
     let mode = protocol::cli_permission_mode(mode_raw).ok_or_else(|| {
         ApiError::bad_request("invalid_permission_mode", "Unknown permission mode.")
     })?;
-    if mode == "bypassPermissions" && !a.user.is_admin {
+    if mode == "bypassPermissions" && !is_admin {
         return Err(ApiError::forbidden(
             "admin_required",
             "Only admins can skip permission checks.",
