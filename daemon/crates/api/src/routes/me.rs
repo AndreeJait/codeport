@@ -32,6 +32,8 @@ pub struct Me {
     must_change_password: bool,
     two_factor_required: bool,
     access_mode: &'static str,
+    /// Who may open web terminals (`off`, `admins`, `editors`).
+    terminal: crate::terminal::Policy,
     workspaces: Vec<WorkspaceRef>,
 }
 
@@ -70,6 +72,7 @@ pub async fn get(State(state): State<AppState>, a: AuthedAny) -> ApiResult<Json<
         must_change_password: u.must_change_password,
         two_factor_required: state.two_factor_required(u).await?,
         access_mode: state.config.access_mode.as_str(),
+        terminal: state.config.terminal,
         workspaces,
     }))
 }

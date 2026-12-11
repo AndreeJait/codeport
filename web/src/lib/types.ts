@@ -18,6 +18,8 @@ export interface Me {
   must_change_password: boolean;
   two_factor_required: boolean;
   access_mode: "local" | "private" | "public";
+  /** Who may open web terminals. */
+  terminal: "off" | "admins" | "editors";
   workspaces: WorkspaceRef[];
 }
 
@@ -373,4 +375,25 @@ export interface UsageRow {
   cache_write_tokens: number;
   cost_usd: number | null;
   sessions_without_cost: number;
+}
+
+export interface TerminalInfo {
+  id: string;
+  kind: "shell" | "claude";
+  title: string;
+  workspace: string;
+  project_id: number;
+  /** The Claude session this terminal resumes. */
+  resume: string | null;
+  created_at: number;
+  alive: boolean;
+  exit_code: number | null;
+  /** Browsers attached right now. */
+  attached: number;
+}
+
+export interface ProjectTerminals {
+  allowed: boolean;
+  policy: "off" | "admins" | "editors";
+  terminals: TerminalInfo[];
 }

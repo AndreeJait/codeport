@@ -10,6 +10,7 @@ pub mod me;
 pub mod push;
 pub mod sessions;
 pub mod tasks;
+pub mod terminal;
 pub mod workspaces;
 
 use crate::state::AppState;
@@ -169,6 +170,16 @@ pub fn api() -> Router<AppState> {
         // Public trigger (bearer token, no cookies): see net::api_guard.
         .route("/hooks/{id}", post(automation::trigger))
         .route("/hooks/{id}/tasks/{task_id}", get(automation::task_status))
+        // web terminals (owner-only)
+        .route(
+            "/workspaces/{slug}/projects/{project_id}/terminals",
+            get(terminal::list).post(terminal::create),
+        )
+        .route("/terminals", get(terminal::mine))
+        .route("/terminals/{id}", delete(terminal::delete))
+        .route("/terminals/{id}/events", get(terminal::events))
+        .route("/terminals/{id}/input", post(terminal::input))
+        .route("/terminals/{id}/resize", post(terminal::resize))
         .route("/tasks/{id}", get(tasks::get))
         .route("/tasks/{id}/cancel", post(tasks::cancel))
         .route("/tasks/{id}/worktree", delete(tasks::remove_worktree))

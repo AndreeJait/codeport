@@ -156,6 +156,7 @@ Give the **editor** role only to people you would give a shell on the server. Vi
 - [ ] Only the folders Claude needs are under `CODEPORT_PROJECTS_ROOT`.
 - [ ] `ALLOW_SUDO=false` (default) and no Docker socket mounted into the daemon (`compose.docker.yml` not used) unless every editor is trusted with root on the host.
 - [ ] `GH_TOKEN`, if set, is a fine-grained token limited to the repositories Claude may push to.
+- [ ] `CODEPORT_TERMINAL` is `admins` (default) or `off`, unless every editor may have a shell (see §12).
 - [ ] Webhooks use `acceptEdits` or stricter, and their tokens live only in the calling tool (see §11).
 - [ ] Off-host copies of `~/.codeport/data/backups` **and** `~/.codeport/data/secret.key` (see §7).
 
@@ -285,3 +286,14 @@ curl -X POST https://codeport.example.com/api/hooks/<id> \
 **Security.** Whoever holds the token decides what Claude reads, so treat webhook input like any untrusted text: it can try to talk Claude into running commands. Keep webhooks on `acceptEdits` or a stricter mode (permission prompts then wait for a person), use a worktree, give them their own budget, and rotate the token if it leaks.
 
 **With Cloudflare Access:** webhook calls carry no Access cookie. Either add an Access application with action **Bypass** for the path `/api/hooks/*` (the webhook token is then the only check, and the daemon skips its Access-token check for that path), or give the calling tool an Access **service token** and allow it in a *Service Auth* policy. The WAF rule from §5 does not cover `/api/hooks/`; add a similar rate limit there if the hostname is public.
+
+## 12. Web terminal
+The **Terminal** tab of a project opens a real terminal in the browser, in the project's folder: a **Shell**, or an interactive **Claude** (Claude's own interface, with the workspace's permission mode and rules). A stopped session can also be continued in Claude's interface with **Terminal** on the session page (`claude --resume`).
+
+- **It keeps running** when you close the page. Reopen it from the Terminal tab on any device; the last output (256 KB) is replayed. A terminal nobody has had open for `CODEPORT_TERMINAL_IDLE_MINUTES` (default 60) is ended, and so is everything at shutdown or redeploy.
+- **It is private:** only the person who opened it can see or type into it, admins included. Opening and closing are audited (`terminal.open`, `terminal.close`); what is typed is not recorded.
+- **Who may open one** (`CODEPORT_TERMINAL`): `admins` (default), `editors` (editors and owners of the workspace, and admins) or `off`. Access is checked again every 30 seconds while a terminal is open: removing someone from the workspace, disabling them, or unassigning the project closes their terminals.
+- **A session is in one place at a time:** a session running in Codeport can't be resumed in a terminal (stop it first), and Codeport won't start a session that a terminal has resumed until the terminal is closed.
+- **Limits:** 4 terminals per person and `CODEPORT_MAX_TERMINALS` (default 8) on the server.
+
+**Security.** A terminal is a full shell as the container user (`PUID`), with no permission prompts in between: the same power the trust model in §6 gives editors through Claude, but direct. Keep `CODEPORT_TERMINAL=admins` unless every editor is someone you would give SSH access, and use `off` if you don't need it. Like live chat, the terminal uses Server-Sent Events plus small POSTs through the web app, so it works through Cloudflare Tunnel and Access without extra rules.
