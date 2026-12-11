@@ -2,6 +2,7 @@
 
 pub mod admin;
 pub mod auth;
+pub mod automation;
 pub mod files;
 pub mod folders;
 pub mod live;
@@ -145,6 +146,29 @@ pub fn api() -> Router<AppState> {
             "/workspaces/{slug}/tasks",
             get(tasks::list).post(tasks::create),
         )
+        // Automation: schedules and webhooks
+        .route(
+            "/workspaces/{slug}/schedules",
+            get(automation::list_schedules).post(automation::create_schedule),
+        )
+        .route("/schedules/preview", get(automation::preview))
+        .route(
+            "/schedules/{id}",
+            put(automation::update_schedule).delete(automation::delete_schedule),
+        )
+        .route("/schedules/{id}/run", post(automation::run_schedule))
+        .route(
+            "/workspaces/{slug}/webhooks",
+            get(automation::list_webhooks).post(automation::create_webhook),
+        )
+        .route(
+            "/webhooks/{id}",
+            put(automation::update_webhook).delete(automation::delete_webhook),
+        )
+        .route("/webhooks/{id}/rotate", post(automation::rotate_webhook))
+        // Public trigger (bearer token, no cookies): see net::api_guard.
+        .route("/hooks/{id}", post(automation::trigger))
+        .route("/hooks/{id}/tasks/{task_id}", get(automation::task_status))
         .route("/tasks/{id}", get(tasks::get))
         .route("/tasks/{id}/cancel", post(tasks::cancel))
         .route("/tasks/{id}/worktree", delete(tasks::remove_worktree))

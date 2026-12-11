@@ -7,4 +7,9 @@ ignore = [
   # database in its private data folder. No sqlx release allows the patched
   # libsqlite3-sys (>= 0.39) yet. Review: 2027-03-01, or when sqlx updates.
   "RUSTSEC-2026-0459",
+  # chrono is unmaintained. It appears in Cargo.lock only as an optional
+  # dependency of croner; Codeport builds croner with its jiff backend, so
+  # chrono is never compiled (`cargo tree -i chrono` is empty).
+  # Review: 2027-03-01, or when croner drops the optional dependency.
+  "RUSTSEC-2026-0543",
 ]

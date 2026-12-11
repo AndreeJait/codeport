@@ -100,6 +100,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     );
     state.live.clone().spawn_reaper();
     codeport_daemon::tasks::spawn(state.clone());
+    codeport_daemon::automation::spawn(state.clone());
     if let Some(indexer) = state.indexer.clone() {
         let every = std::time::Duration::from_secs(config.index_interval_secs.unsigned_abs());
         indexer.spawn(every);

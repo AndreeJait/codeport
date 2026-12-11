@@ -77,7 +77,7 @@ pub async fn tick(state: &AppState) -> Result<usize, codeport_store::StoreError>
                     ..Default::default()
                 };
                 if state.store.finish_task(task.id, &o).await? {
-                    crate::push::task_ended(state, task.id).await;
+                    on_task_end(state, task.id).await;
                 }
             }
         }
@@ -171,6 +171,12 @@ async fn start(state: &AppState, task: &Task) -> Result<bool, String> {
         .await;
     tokio::spawn(watch(state.clone(), task.id, live, sub));
     Ok(true)
+}
+
+/// A task reached a final status: notify its owner and its webhook caller.
+async fn on_task_end(state: &AppState, task_id: i64) {
+    crate::push::task_ended(state, task_id).await;
+    tokio::spawn(crate::automation::task_ended(state.clone(), task_id));
 }
 
 /// The task's project folder: still assigned, root enabled, folder present.
@@ -382,7 +388,7 @@ async fn watch(state: AppState, task_id: i64, live: Arc<LiveSession>, sub: Subsc
         }
     };
     match saved {
-        Ok(true) => crate::push::task_ended(&state, task_id).await,
+        Ok(true) => on_task_end(&state, task_id).await,
         Ok(false) => {} // cancelled meanwhile: the user did that themselves
         Err(e) => tracing::error!(task = task_id, error = %e, "could not save the task's outcome"),
     }

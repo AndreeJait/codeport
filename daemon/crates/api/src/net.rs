@@ -86,8 +86,13 @@ pub async fn api_guard(State(state): State<AppState>, mut req: Request, next: Ne
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
     let ip = client_ip(state.config.trust_proxy, req.headers(), peer);
+    // Webhook calls come from other servers: no cookies (so no CSRF to guard
+    // against) and no Cloudflare Access session. Each carries its own secret
+    // token, checked by the handler; rate limits still apply.
+    let path = req.uri().path();
+    let webhook = path.starts_with("/hooks/") || path.starts_with("/api/hooks/");
 
-    if let Some(cf) = &state.cf_access {
+    if let (Some(cf), false) = (&state.cf_access, webhook) {
         let token = req
             .headers()
             .get(cf_access::HEADER)
@@ -109,6 +114,7 @@ pub async fn api_guard(State(state): State<AppState>, mut req: Request, next: Ne
     }
 
     if is_mutating(req.method())
+        && !webhook
         && !origin_allowed(
             state.config.public_origin.as_deref(),
             state.config.access_mode == crate::config::AccessMode::Public,

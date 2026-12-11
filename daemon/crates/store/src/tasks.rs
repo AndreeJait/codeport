@@ -34,8 +34,17 @@ pub struct Task {
     pub num_turns: Option<i64>,
     pub result: Option<String>,
     pub error: Option<String>,
+    /// What started it: a schedule or a webhook (both `None`: a person).
+    pub schedule_id: Option<i64>,
+    pub schedule_name: Option<String>,
+    pub webhook_id: Option<i64>,
+    pub webhook_name: Option<String>,
+    /// Where to POST the outcome; never sent to clients.
+    #[serde(skip)]
+    pub callback_url: Option<String>,
 }
 
+#[derive(Default)]
 pub struct NewTask<'a> {
     pub workspace_id: i64,
     pub project_id: i64,
@@ -46,6 +55,9 @@ pub struct NewTask<'a> {
     pub permission_mode: &'a str,
     pub budget_usd: Option<f64>,
     pub use_worktree: bool,
+    pub schedule_id: Option<i64>,
+    pub webhook_id: Option<i64>,
+    pub callback_url: Option<&'a str>,
 }
 
 /// What the CLI reported at the end of a task.
@@ -62,15 +74,17 @@ pub struct TaskOutcome<'a> {
 const SELECT: &str = "SELECT t.id, t.workspace_id, t.project_id, p.name AS project_name, \
     t.created_by, u.username AS created_by_name, t.title, t.prompt, t.model, t.permission_mode, \
     t.budget_usd, t.use_worktree, t.worktree, t.branch, t.session_id, t.status, t.created_at, \
-    t.started_at, t.finished_at, t.cost_usd, t.duration_ms, t.num_turns, t.result, t.error \
-    FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN users u ON u.id = t.created_by";
+    t.started_at, t.finished_at, t.cost_usd, t.duration_ms, t.num_turns, t.result, t.error, \
+    t.schedule_id, s.name AS schedule_name, t.webhook_id, h.name AS webhook_name, t.callback_url \
+    FROM tasks t JOIN projects p ON p.id = t.project_id LEFT JOIN users u ON u.id = t.created_by \
+    LEFT JOIN schedules s ON s.id = t.schedule_id LEFT JOIN webhooks h ON h.id = t.webhook_id";
 
 impl Store {
     pub async fn create_task(&self, t: &NewTask<'_>) -> Result<Task, StoreError> {
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO tasks (workspace_id, project_id, created_by, title, prompt, model, \
-             permission_mode, budget_usd, use_worktree, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+             permission_mode, budget_usd, use_worktree, created_at, schedule_id, webhook_id, \
+             callback_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(t.workspace_id)
         .bind(t.project_id)
@@ -82,6 +96,9 @@ impl Store {
         .bind(t.budget_usd)
         .bind(t.use_worktree)
         .bind(now())
+        .bind(t.schedule_id)
+        .bind(t.webhook_id)
+        .bind(t.callback_url)
         .fetch_one(&self.pool)
         .await
         .map_err(crate::map_conflict)?;
@@ -245,6 +262,7 @@ mod tests {
             permission_mode: "acceptEdits",
             budget_usd: Some(1.0),
             use_worktree: true,
+            ..NewTask::default()
         };
         let t = s.create_task(&new).await.unwrap();
         assert_eq!(

@@ -2228,3 +2228,381 @@ async fn push_notifications() {
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(s.user_push_subscriptions(ed_id).await.unwrap().is_empty());
 }
+
+/// A raw call with extra headers and no cookie (webhook callers).
+async fn hook_call(
+    router: &Router,
+    method: Method,
+    path: &str,
+    token: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("x-forwarded-host", "localhost:3000")
+        // A browser on another site could never send this; webhooks don't care.
+        .header(header::ORIGIN, "https://evil.example");
+    if let Some(t) = token {
+        req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(b) => req
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(b.to_string())),
+        None => req.body(Body::empty()),
+    }
+    .unwrap();
+    let res = router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn schedules_run_as_their_creator() {
+    use codeport_daemon::{automation, tasks};
+    let l = live_env().await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut ed2, ed2_id) = e.signed_in("erin", false).await;
+    let (mut owner, owner_id) = e.signed_in("olga", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    for (id, role) in [
+        (ed_id, Role::Editor),
+        (ed2_id, Role::Editor),
+        (owner_id, Role::Owner),
+        (viewer_id, Role::Viewer),
+    ] {
+        s.set_member(l.ws_id, id, role).await.unwrap();
+    }
+    let body = |cron: &str| json!({"name": "Nightly check", "project_id": l.project_id, "prompt": "check things", "cron": cron, "timezone": "Europe/Berlin"});
+
+    assert_eq!(
+        viewer
+            .post("/api/workspaces/team/schedules", body("0 9 * * *"))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .post("/api/workspaces/team/schedules", body("* * * * *"))
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_schedule"))
+    );
+    let mut bypass = body("0 9 * * *");
+    bypass["permission_mode"] = json!("bypassPermissions");
+    assert_eq!(
+        ed.post("/api/workspaces/team/schedules", bypass).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = ed
+        .get("/api/schedules/preview?cron=0%209%20*%20*%201-5&timezone=UTC")
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    assert_eq!(b["next_runs"].as_array().unwrap().len(), 5);
+
+    let (st, sch) = ed
+        .post("/api/workspaces/team/schedules", body("0 9 * * *"))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{sch}");
+    let id = sch["id"].as_i64().unwrap();
+    assert!(sch["enabled"].as_bool().unwrap() && sch["next_run_at"].as_i64().unwrap() > now());
+    assert!(
+        sch["description"].as_str().unwrap().contains("09:00"),
+        "{sch}"
+    );
+    let (_, list) = viewer.get("/api/workspaces/team/schedules").await;
+    assert_eq!(
+        (list[0]["id"].as_i64(), list[0]["can_manage"].as_bool()),
+        (Some(id), Some(false))
+    );
+
+    // Only the creator or an owner may change it.
+    assert_eq!(
+        ed2.send(
+            Method::PUT,
+            &format!("/api/schedules/{id}"),
+            body("0 10 * * *")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, b) = owner
+        .send(
+            Method::PUT,
+            &format!("/api/schedules/{id}"),
+            body("30 9 * * *"),
+        )
+        .await;
+    assert_eq!(
+        (st, b["cron"].as_str(), b["created_by"].as_i64()),
+        (StatusCode::OK, Some("30 9 * * *"), Some(ed_id))
+    );
+
+    // Run now; a second run waits until the first has finished.
+    let (st, r) = ed
+        .post(&format!("/api/schedules/{id}/run"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    let first = r["task_id"].as_i64().unwrap();
+    let (st, r) = ed
+        .post(&format!("/api/schedules/{id}/run"), json!({}))
+        .await;
+    assert_eq!(
+        (st, r["error"].as_str()),
+        (StatusCode::CONFLICT, Some("schedule_not_run"))
+    );
+    let t = wait_task(&mut ed, first, |t| t["status"] == "queued").await;
+    assert_eq!(
+        (t["schedule_name"].as_str(), t["created_by"].as_i64()),
+        (Some("Nightly check"), Some(ed_id))
+    );
+    tasks::tick(&e.state).await.unwrap();
+    wait_task(&mut ed, first, |t| t["status"] == "succeeded").await;
+
+    // The scheduler queues due runs and moves the timetable on.
+    let past = now() - 10;
+    s.schedule_ran(id, past, None, None, Some(past))
+        .await
+        .unwrap();
+    assert_eq!(automation::tick(&e.state, now()).await.unwrap(), 1);
+    let sch = s.schedule(id).await.unwrap().unwrap();
+    assert!(
+        sch.next_run_at.unwrap() > now()
+            && sch.last_task_id != Some(first)
+            && sch.last_error.is_none()
+    );
+    tasks::tick(&e.state).await.unwrap();
+    wait_task(&mut ed, sch.last_task_id.unwrap(), |t| {
+        t["status"] == "succeeded"
+    })
+    .await;
+
+    // A creator who left the workspace: the schedule stops queueing and says why.
+    s.remove_member(l.ws_id, ed_id).await.unwrap();
+    s.schedule_ran(id, past, None, None, Some(past))
+        .await
+        .unwrap();
+    assert_eq!(automation::tick(&e.state, now()).await.unwrap(), 0);
+    let sch = s.schedule(id).await.unwrap().unwrap();
+    assert!(
+        sch.last_error
+            .as_deref()
+            .unwrap()
+            .contains("no longer an editor"),
+        "{:?}",
+        sch.last_error
+    );
+
+    // Deleting keeps the tasks it made.
+    assert_eq!(
+        owner
+            .send(Method::DELETE, &format!("/api/schedules/{id}"), json!({}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(s.task(first).await.unwrap().unwrap().schedule_id, None);
+}
+
+#[tokio::test]
+async fn webhooks_queue_tasks_and_call_back() {
+    use codeport_daemon::tasks;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = live_env().await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+
+    let (st, h) = ed
+        .post("/api/workspaces/team/webhooks", json!({"name": "CI", "project_id": l.project_id, "prompt": "Review {{input}} carefully", "max_queued": 1}))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{h}");
+    let id = h["id"].as_i64().unwrap();
+    let token = h["token"].as_str().unwrap().to_owned();
+    assert!(token.starts_with("cpwh_"));
+    assert_eq!(h["path"], format!("/api/hooks/{id}"));
+    let (_, list) = ed.get("/api/workspaces/team/webhooks").await;
+    assert!(
+        list[0].get("token").is_none() && list[0].get("secret_hash").is_none(),
+        "{list}"
+    );
+
+    let path = format!("/api/hooks/{id}");
+    assert_eq!(
+        hook_call(&e.router, Method::POST, &path, None, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hook_call(&e.router, Method::POST, &path, Some("cpwh_wrong"), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        hook_call(
+            &e.router,
+            Method::POST,
+            "/api/hooks/999",
+            Some(&token),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (st, b) = hook_call(
+        &e.router,
+        Method::POST,
+        &path,
+        Some(&token),
+        Some(json!({"callback_url": "ftp://x"})),
+    )
+    .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_callback_url"))
+    );
+
+    // A local listener stands in for n8n's resume URL.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cb = format!("http://{}/resume", listener.local_addr().unwrap());
+    let got = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut chunk).await.unwrap();
+            buf.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&buf).to_string();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
+                    .unwrap_or(0);
+                if body.len() >= len {
+                    sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                        .await
+                        .unwrap();
+                    return (
+                        head.to_owned(),
+                        serde_json::from_str::<Value>(body).unwrap(),
+                    );
+                }
+            }
+        }
+    });
+
+    let (st, r) = hook_call(
+        &e.router,
+        Method::POST,
+        &path,
+        Some(&token),
+        Some(json!({"input": "PR #7", "title": "PR 7", "callback_url": cb})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{r}");
+    let task_id = r["task_id"].as_i64().unwrap();
+    assert_eq!(r["status_url"], format!("/api/hooks/{id}/tasks/{task_id}"));
+    let t = s.task(task_id).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            t.prompt.as_str(),
+            t.title.as_str(),
+            t.created_by,
+            t.webhook_id
+        ),
+        ("Review PR #7 carefully", "PR 7", Some(ed_id), Some(id))
+    );
+
+    // One run at a time for this hook.
+    let (st, b) = hook_call(
+        &e.router,
+        Method::POST,
+        &path,
+        Some(&token),
+        Some(json!({"input": "again"})),
+    )
+    .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::TOO_MANY_REQUESTS, Some("too_many_runs"))
+    );
+
+    tasks::tick(&e.state).await.unwrap();
+    let (head, body) = tokio::time::timeout(std::time::Duration::from_secs(10), got)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        head.to_ascii_lowercase()
+            .contains(&format!("x-codeport-task: {task_id}")),
+        "{head}"
+    );
+    assert_eq!(
+        (body["id"].as_i64(), body["status"].as_str()),
+        (Some(task_id), Some("succeeded"))
+    );
+
+    let (st, b) = hook_call(
+        &e.router,
+        Method::GET,
+        &format!("{path}/tasks/{task_id}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(
+        (st, b["status"].as_str()),
+        (StatusCode::OK, Some("succeeded"))
+    );
+    assert_eq!(
+        hook_call(
+            &e.router,
+            Method::GET,
+            &format!("{path}/tasks/{task_id}"),
+            Some("cpwh_wrong"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Rotating replaces the token; turning it off refuses calls.
+    let (st, r) = ed
+        .post(&format!("/api/webhooks/{id}/rotate"), json!({}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let new_token = r["token"].as_str().unwrap().to_owned();
+    assert_eq!(
+        hook_call(&e.router, Method::POST, &path, Some(&token), None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (st, _) = ed
+        .send(Method::PUT, &format!("/api/webhooks/{id}"), json!({"name": "CI", "project_id": l.project_id, "prompt": "Review {{input}}", "enabled": false}))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, b) = hook_call(&e.router, Method::POST, &path, Some(&new_token), None).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("webhook_disabled"))
+    );
+}
