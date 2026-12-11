@@ -11,6 +11,7 @@ export function WorkspaceNav({ slug, canManage }: { slug: string; canManage: boo
   const tabs = [
     { href: base, label: "Overview", exact: true },
     { href: `${base}/tasks`, label: "Tasks" },
+    { href: `${base}/automation`, label: "Automation" },
     { href: `${base}/usage`, label: "Usage" },
     ...(canManage ? [{ href: `${base}/settings`, label: "Settings" }] : []),
   ];

@@ -31,6 +31,7 @@ Official tools cover parts of this: Claude Desktop can connect to a remote machi
 - 🧾 **Files & diffs:** browse project files and review changes in a side-by-side diff.
 - ⏱️ **Background tasks:** queue a prompt, run it in its own git worktree, get notified when it's done.
 - 📊 **Usage:** cost and tokens per user, workspace and project.
+- ⏰ **Automation:** run tasks on a schedule, or start them from n8n, CI or a script with a webhook.
 - 📱 **Phone-ready:** install it as an app and get push notifications when a task ends, Claude needs your answer, or a long reply finishes.
 
 ## How it works

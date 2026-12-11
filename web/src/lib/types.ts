@@ -313,8 +313,54 @@ export interface Task {
   num_turns: number | null;
   result: string | null;
   error: string | null;
+  /** What started it: a schedule or a webhook (both null: a person). */
+  schedule_id: number | null;
+  schedule_name: string | null;
+  webhook_id: number | null;
+  webhook_name: string | null;
   needs_input?: boolean;
   can_manage?: boolean;
+}
+
+// ---- Automation (daemon/crates/api/src/routes/automation.rs)
+
+interface AutomationBase {
+  id: number;
+  workspace_id: number;
+  workspace: string;
+  project_id: number;
+  project_name: string;
+  created_by: number;
+  created_by_name: string;
+  name: string;
+  prompt: string;
+  model: string | null;
+  permission_mode: string | null;
+  budget_usd: number | null;
+  use_worktree: boolean;
+  enabled: boolean;
+  created_at: number;
+  updated_at: number;
+  can_manage: boolean;
+}
+
+export interface Schedule extends AutomationBase {
+  cron: string;
+  timezone: string;
+  description: string;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  last_task_id: number | null;
+  last_error: string | null;
+}
+
+export interface Webhook extends AutomationBase {
+  max_queued: number;
+  last_used_at: number | null;
+  /** `/api/hooks/{id}` */
+  path: string;
+  /** Only right after creating or rotating. */
+  token?: string;
 }
 
 export interface UsageRow {

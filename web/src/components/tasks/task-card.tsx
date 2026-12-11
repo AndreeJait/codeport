@@ -28,6 +28,7 @@ export function duration(ms: number | null): string | null {
 export function TaskCard({ task: t, slug, onChange }: { task: Task; slug: string; onChange: () => void }) {
   const { busy, run } = useAction();
   const meta = [
+    t.schedule_name ? `Scheduled: ${t.schedule_name}` : t.webhook_name ? `Webhook: ${t.webhook_name}` : null,
     t.project_name,
     t.created_by_name,
     t.model,
