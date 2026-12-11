@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/app/form";
 import { WorkspaceNav } from "@/components/app/workspace-nav";
 import { ChangesPanel } from "@/components/project/changes-panel";
 import { FilesPanel } from "@/components/project/files-panel";
+import { TerminalPanel } from "@/components/terminal/terminal-panel";
 import { Button } from "@/components/ui/button";
 import { can } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -20,7 +21,8 @@ export default function ProjectPage() {
   const pathname = usePathname();
   const { me } = useSession();
   const { ws, projects, error } = useWorkspace(slug);
-  const tab = params.get("tab") === "changes" ? "changes" : "files";
+  const rawTab = params.get("tab");
+  const tab = rawTab === "changes" || rawTab === "terminal" ? rawTab : "files";
   const task = params.get("task");
 
   if (error) return <p className="text-sm text-destructive">{error}</p>;
@@ -55,7 +57,7 @@ export default function ProjectPage() {
         </div>
       )}
       <div className="flex gap-1">
-        {(["files", "changes"] as const).map((t) => (
+        {(["files", "changes", "terminal"] as const).map((t) => (
           <Button
             key={t}
             size="sm"
@@ -63,14 +65,21 @@ export default function ProjectPage() {
             className={cn(tab === t && "font-medium")}
             onClick={() => go({ tab: t === "files" ? null : t })}
           >
-            {t === "files" ? "Files" : "Changes"}
+            {t === "files" ? "Files" : t === "changes" ? "Changes" : "Terminal"}
           </Button>
         ))}
       </div>
       {tab === "files" ? (
         <FilesPanel key={`f${task}`} base={base} task={task} />
-      ) : (
+      ) : tab === "changes" ? (
         <ChangesPanel key={`c${task}`} base={base} task={task} />
+      ) : (
+        <TerminalPanel
+          base={base}
+          selected={params.get("term")}
+          resume={params.get("resume")}
+          onSelect={(id, clearResume) => go({ term: id, ...(clearResume ? { resume: null } : {}) })}
+        />
       )}
     </>
   );

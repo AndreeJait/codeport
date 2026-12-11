@@ -10,6 +10,7 @@ All notable changes to Codeport are listed here. The format follows [Keep a Chan
 - Scheduled tasks: run a prompt on a cron schedule in any IANA timezone, with a preview of the next runs, overlap protection and *Run now*.
 - Webhooks: start a task from n8n, CI or a script with a per-webhook token (stored hashed), a prompt template with `{{input}}`, a status URL and an optional callback when the task ends.
 - Schedules and webhooks run as their creator, whose access is checked again on every run.
+- Web terminal: a shell or an interactive Claude in a project's folder, in the browser (xterm.js). It keeps running when you leave, replays its output when you come back on any device, and can continue a stopped session (`claude --resume`). Owner-only, audited, admins only by default (`CODEPORT_TERMINAL`), with a key bar on phones.
 
 ## [0.1.0] - 2026-12-11
 

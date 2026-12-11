@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { CircleStop, Send, Square } from "lucide-react";
+import { CircleStop, Send, Square, SquareTerminal } from "lucide-react";
 import { api, errorMessage, usd } from "@/lib/api";
 import type { History, Member, SessionDetail } from "@/lib/types";
 import { useSession } from "@/components/app/session";
@@ -122,6 +122,16 @@ export default function SessionPage() {
             {canOperate && st?.busy && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => run(() => api(`/sessions/${sid}/interrupt`, "POST"))}>
                 <Square className="size-3.5" /> Interrupt
+              </Button>
+            )}
+            {canOperate && st && !st.alive && (me.terminal === "editors" || (me.terminal === "admins" && me.is_admin)) && (
+              <Button
+                size="sm"
+                variant="ghost"
+                title="Continue this conversation in Claude's own interface, in a web terminal."
+                render={<Link href={`/w/${detail.workspace}/p/${detail.project_id}?tab=terminal&resume=${sid}`} />}
+              >
+                <SquareTerminal className="size-3.5" /> Terminal
               </Button>
             )}
             {canOperate && st?.alive && (
