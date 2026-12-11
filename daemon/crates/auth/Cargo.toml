@@ -8,14 +8,18 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 argon2 = "0.6.0"
 base64 = "0.23.1"
 chacha20poly1305 = "0.11.0"
 getrandom = "0.4.4"
+hkdf = "0.13.0"
+p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 qrcode = { version = "0.15.0", default-features = false, features = ["std", "svg"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 sha2 = "0.11.0"
 subtle = "2.6.1"
 thiserror = "2.0.21"

@@ -95,6 +95,19 @@ pub struct Config {
     pub backup_interval_hours: i64,
     /// Backups kept in `<data dir>/backups` (`CODEPORT_BACKUP_KEEP`, default 7).
     pub backup_keep: i64,
+    /// Web Push notifications (`CODEPORT_PUSH`: `on` or `off`, default on).
+    pub push_enabled: bool,
+    /// VAPID contact sent to push services (`CODEPORT_PUSH_SUBJECT`, a `mailto:`
+    /// or `https:` URL). Default: `PUBLIC_URL` when it is HTTPS.
+    pub push_subject: String,
+    /// Extra push service hosts to allow (`CODEPORT_PUSH_HOSTS`, comma-separated).
+    pub push_hosts: Vec<String>,
+    /// Push a finished reply only if the turn took at least this long
+    /// (`CODEPORT_PUSH_REPLY_AFTER_SECS`, default 60; 0 = every reply).
+    pub push_reply_after_secs: i64,
+    /// Push a permission prompt still unanswered after this long
+    /// (`CODEPORT_PUSH_PERMISSION_AFTER_SECS`, default 20; 0 = at once).
+    pub push_permission_after_secs: i64,
 }
 
 impl fmt::Debug for Config {
@@ -254,6 +267,21 @@ impl Config {
             }
         };
 
+        let push_subject = match get("CODEPORT_PUSH_SUBJECT") {
+            Some(s) if s.starts_with("mailto:") || s.starts_with("https://") => s,
+            Some(s) => {
+                return Err(err(
+                    "CODEPORT_PUSH_SUBJECT",
+                    s,
+                    "expected a mailto: or https:// URL",
+                ));
+            }
+            None => public_origin
+                .clone()
+                .filter(|o| o.starts_with("https://"))
+                .unwrap_or_else(|| "mailto:codeport@localhost".to_owned()),
+        };
+
         Ok(Self {
             bind,
             log_format,
@@ -292,6 +320,30 @@ impl Config {
                 v => positive("CODEPORT_BACKUP_INTERVAL_HOURS", v, 24)?,
             },
             backup_keep: positive("CODEPORT_BACKUP_KEEP", get("CODEPORT_BACKUP_KEEP"), 7)?,
+            push_enabled: match get("CODEPORT_PUSH").as_deref().map(str::trim) {
+                None | Some("on" | "true" | "1") => true,
+                Some("off" | "false" | "0") => false,
+                Some(other) => return Err(err("CODEPORT_PUSH", other, "expected `on` or `off`")),
+            },
+            push_subject,
+            push_hosts: get("CODEPORT_PUSH_HOSTS")
+                .map(|v| {
+                    v.split(',')
+                        .map(|h| h.trim().to_ascii_lowercase())
+                        .filter(|h| !h.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            push_reply_after_secs: zero_or_positive(
+                "CODEPORT_PUSH_REPLY_AFTER_SECS",
+                get("CODEPORT_PUSH_REPLY_AFTER_SECS"),
+                60,
+            )?,
+            push_permission_after_secs: zero_or_positive(
+                "CODEPORT_PUSH_PERMISSION_AFTER_SECS",
+                get("CODEPORT_PUSH_PERMISSION_AFTER_SECS"),
+                20,
+            )?,
         })
     }
 
@@ -302,6 +354,17 @@ impl Config {
                 .public_origin
                 .as_deref()
                 .is_some_and(|o| o.starts_with("https://"))
+    }
+}
+
+fn zero_or_positive(
+    var: &'static str,
+    raw: Option<String>,
+    default: i64,
+) -> Result<i64, ConfigError> {
+    match raw {
+        Some(v) if v.trim() == "0" => Ok(0),
+        v => positive(var, v, default),
     }
 }
 
@@ -351,6 +414,40 @@ mod tests {
         .unwrap();
         assert_eq!((c.backup_interval_hours, c.backup_keep), (0, 30));
         assert!(load(&[("CODEPORT_BACKUP_INTERVAL_HOURS", "-1")]).is_err());
+    }
+
+    #[test]
+    fn push_settings() {
+        let c = load(&[]).unwrap();
+        assert!(c.push_enabled);
+        assert_eq!(c.push_subject, "mailto:codeport@localhost");
+        assert!(c.push_hosts.is_empty());
+        assert_eq!(
+            (c.push_reply_after_secs, c.push_permission_after_secs),
+            (60, 20)
+        );
+
+        let c = load(&[("PUBLIC_URL", "https://code.example.com/")]).unwrap();
+        assert_eq!(c.push_subject, "https://code.example.com");
+
+        let c = load(&[
+            ("CODEPORT_PUSH", "off"),
+            ("CODEPORT_PUSH_SUBJECT", "mailto:ops@example.com"),
+            ("CODEPORT_PUSH_HOSTS", " Push.Example.org , ,other.example "),
+            ("CODEPORT_PUSH_REPLY_AFTER_SECS", "0"),
+            ("CODEPORT_PUSH_PERMISSION_AFTER_SECS", "5"),
+        ])
+        .unwrap();
+        assert!(!c.push_enabled);
+        assert_eq!(c.push_subject, "mailto:ops@example.com");
+        assert_eq!(c.push_hosts, ["push.example.org", "other.example"]);
+        assert_eq!(
+            (c.push_reply_after_secs, c.push_permission_after_secs),
+            (0, 5)
+        );
+
+        assert!(load(&[("CODEPORT_PUSH", "maybe")]).is_err());
+        assert!(load(&[("CODEPORT_PUSH_SUBJECT", "ops@example.com")]).is_err());
     }
 
     #[test]

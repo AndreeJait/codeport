@@ -6,6 +6,7 @@ pub mod files;
 pub mod folders;
 pub mod live;
 pub mod me;
+pub mod push;
 pub mod sessions;
 pub mod tasks;
 pub mod workspaces;
@@ -36,6 +37,12 @@ pub fn api() -> Router<AppState> {
             post(me::revoke_other_sessions),
         )
         .route("/me/sessions/{id}", delete(me::revoke_session))
+        .route("/me/push", get(push::get))
+        .route("/me/push/subscribe", post(push::subscribe))
+        .route("/me/push/unsubscribe", post(push::unsubscribe))
+        .route("/me/push/devices/{id}", delete(push::remove_device))
+        .route("/me/push/prefs", put(push::set_prefs))
+        .route("/me/push/test", post(push::test))
         // Admin
         .route(
             "/admin/users",

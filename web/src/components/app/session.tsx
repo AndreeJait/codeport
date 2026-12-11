@@ -3,6 +3,7 @@
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { api, ApiError } from "@/lib/api";
+import { disablePush } from "@/lib/push";
 import type { Me } from "@/lib/types";
 
 interface SessionValue {
@@ -49,6 +50,8 @@ export function SessionProvider({ children, setup = false }: { children: React.R
   );
 
   const logout = useCallback(async () => {
+    // Stop this browser's notifications; the server drops the subscription with the session.
+    await disablePush(false).catch(() => undefined);
     await api("/auth/logout", "POST").catch(() => undefined);
     router.replace("/login");
   }, [router]);

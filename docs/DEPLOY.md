@@ -240,3 +240,15 @@ The CLI is part of the image (`CLAUDE_VERSION`, auto-update off). Keep it at the
 
 ### Task worktrees
 Background tasks with **Separate worktree** need the project folder to be a git repository's top folder with at least one commit. Worktrees go to `<project>/.codeport/worktrees/task-<id>` (git-ignored through `.git/info/exclude`) on branch `codeport/task-<id>`. Removing a worktree from the Tasks board keeps the branch.
+
+## 10. Push notifications and the app
+Codeport can notify your phone or computer when a task ends, when Claude waits for a permission answer, and when a long reply finishes, even with no tab open. Each person turns it on per device in **Account → Notifications**, and chooses which events they want.
+
+- **What is sent:** the event, the project name and the tool name (for example "Allow Bash? · api"). Never prompts, commands or output: notifications show on lock screens. Messages are end-to-end encrypted to the browser (RFC 8291); the push service only relays them.
+- **Who gets what:** tasks notify the person who queued them; permission prompts and replies notify whoever sent the last prompt. People removed from the workspace, or disabled, get nothing. Signing out of a device (or "sign out other devices", or a password change) stops its notifications.
+- **When:** a permission prompt is announced only if nobody answered within 20 s, and a reply only if it took at least 60 s, so whoever watches the chat is not pinged (see `CODEPORT_PUSH_*` in [CONFIGURATION.md](CONFIGURATION.md)).
+- **Requirements:** HTTPS (or `localhost`) and outbound internet from the daemon to the push services. The daemon only POSTs to known push services (Google, Mozilla, Apple, Microsoft); add others with `CODEPORT_PUSH_HOSTS`.
+- **iPhone and iPad (iOS 16.4+):** push only works in the installed app. Open Codeport in Safari, tap Share → **Add to Home Screen**, open it from the home screen, then turn notifications on there. Android and desktop Chrome/Edge also offer **Install app**.
+- **With Cloudflare Access:** browsers fetch the app manifest without cookies. Add a second Access application (or policy) with action **Bypass** for the paths `/manifest.webmanifest` and `/icons/*` on your hostname, or installing the app may fail. These files contain nothing private.
+- **Keys:** the daemon creates its push key on first start and stores it encrypted with `secret.key`. If `secret.key` is lost, a new push key is created and every device has to turn notifications on again.
+

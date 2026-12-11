@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { pushActiveFor } from "@/lib/push";
 import type { Task } from "@/lib/types";
 
 const EVERY_MS = 20_000;
@@ -70,7 +71,8 @@ export function TaskNotifier({ userId }: { userId: number }) {
         const text = message(t);
         const show = t.status === "succeeded" ? toast.success : t.status === "failed" ? toast.error : toast.info;
         show(text, { action: { label: "Open", onClick: () => router.push(href) }, duration: 15_000 });
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+        // With push on, the service worker already shows a system notification.
+        if (typeof Notification !== "undefined" && Notification.permission === "granted" && !pushActiveFor(userId)) {
           const n = new Notification("Codeport", { body: text, tag: `task-${t.id}` });
           n.onclick = () => {
             window.focus();
@@ -88,7 +90,7 @@ export function TaskNotifier({ userId }: { userId: number }) {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [key, router]);
+  }, [key, router, userId]);
 
   return null;
 }

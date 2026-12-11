@@ -7,6 +7,7 @@ pub mod password;
 pub mod secretbox;
 pub mod token;
 pub mod totp;
+pub mod webpush;
 
 /// Fill a buffer from the OS random number generator.
 ///

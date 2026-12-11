@@ -90,6 +90,28 @@ export interface DeviceSession {
   current: boolean;
 }
 
+export interface PushPrefs {
+  tasks: boolean;
+  permissions: boolean;
+  replies: boolean;
+}
+
+export interface PushDevice {
+  id: number;
+  label: string;
+  created_at: number;
+  last_ok_at: number | null;
+  failures: number;
+  current: boolean;
+}
+
+export interface PushInfo {
+  available: boolean;
+  public_key: string | null;
+  prefs: PushPrefs;
+  devices: PushDevice[];
+}
+
 export interface AuditEntry {
   id: number;
   user_id: number | null;

@@ -1338,11 +1338,17 @@ struct LiveEnv {
 }
 
 async fn live_env() -> LiveEnv {
+    live_env_with(&[]).await
+}
+
+async fn live_env_with(vars: &[(&str, &str)]) -> LiveEnv {
     use codeport_daemon::live::{ManagerConfig, SessionManager};
     let claude = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
+    let mut all = vec![("CLAUDE_CONFIG_DIR", claude.path().to_str().unwrap())];
+    all.extend_from_slice(vars);
     let mut e = env_with(
-        &[("CLAUDE_CONFIG_DIR", claude.path().to_str().unwrap())],
+        &all,
         LimitConfig {
             auth_per_minute: 1000,
             api_per_minute: 10_000,
@@ -1361,6 +1367,7 @@ async fn live_env() -> LiveEnv {
             },
             e.state.indexer.clone(),
         )
+        .with_notice_hook(e.state.push.hook())
         .with_echo_hook(std::sync::Arc::new(move |id, uuid| {
             let store = store.clone();
             tokio::spawn(async move { store.link_prompt(id, &uuid).await.unwrap() });
@@ -1999,4 +2006,225 @@ async fn background_tasks() {
         t["error"].as_str().unwrap().contains("git repository"),
         "{t}"
     );
+}
+
+/// Wait until a push with this tag was recorded; returns (subscription id, payload).
+async fn pushed(rec: &codeport_daemon::push::Recorded, tag: &str) -> (i64, Value) {
+    for _ in 0..100 {
+        let hit = rec
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(_, p)| p.tag == tag)
+            .map(|(id, p)| (*id, serde_json::to_value(p).unwrap()));
+        if let Some(h) = hit {
+            return h;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("no push with tag {tag}");
+}
+
+fn tags(rec: &codeport_daemon::push::Recorded) -> Vec<String> {
+    rec.lock()
+        .unwrap()
+        .iter()
+        .map(|(_, p)| p.tag.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn push_notifications() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    use codeport_daemon::{push, tasks};
+    let l = live_env_with(&[
+        ("CODEPORT_PUSH_REPLY_AFTER_SECS", "0"),
+        ("CODEPORT_PUSH_PERMISSION_AFTER_SECS", "0"),
+    ])
+    .await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut other, other_id) = e.signed_in("olga", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    s.set_member(l.ws_id, other_id, Role::Editor).await.unwrap();
+    let keys = json!({"p256dh": B64.encode([4u8; 65]), "auth": B64.encode([7u8; 16])});
+    let sub = |endpoint: &str| json!({"endpoint": endpoint, "keys": keys, "label": "Phone"});
+
+    // Not started: nothing to subscribe to.
+    let (st, b) = ed.get("/api/me/push").await;
+    assert_eq!(
+        (st, b["available"].as_bool()),
+        (StatusCode::OK, Some(false))
+    );
+    let (st, b) = ed
+        .post("/api/me/push/subscribe", sub("https://push.test/ed"))
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("push_unavailable"))
+    );
+
+    let rec = push::start_recording(&e.state);
+    let (_, b) = ed.get("/api/me/push").await;
+    assert_eq!(b["available"], true);
+    assert_eq!(
+        B64.decode(b["public_key"].as_str().unwrap()).unwrap().len(),
+        65
+    );
+    assert_eq!(
+        b["prefs"],
+        json!({"tasks": true, "permissions": true, "replies": true})
+    );
+
+    // Validation.
+    let (st, b) = ed
+        .post("/api/me/push/subscribe", sub("http://push.test/ed"))
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("push_service_not_allowed"))
+    );
+    let bad = json!({"endpoint": "https://push.test/ed", "keys": {"p256dh": "abc", "auth": "x"}});
+    let (st, b) = ed.post("/api/me/push/subscribe", bad).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_subscription"))
+    );
+
+    let (st, b) = ed
+        .post("/api/me/push/subscribe", sub("https://push.test/ed"))
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let (st, b) = other
+        .post("/api/me/push/subscribe", sub("https://push.test/olga"))
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT, "{b}");
+    let (_, b) = ed.get("/api/me/push").await;
+    let devices = b["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(
+        (
+            devices[0]["label"].as_str(),
+            devices[0]["current"].as_bool()
+        ),
+        (Some("Phone"), Some(true))
+    );
+    assert!(
+        devices[0].get("endpoint").is_none(),
+        "endpoints are not echoed"
+    );
+    let ed_sub = devices[0]["id"].as_i64().unwrap();
+
+    // Test message reaches only the caller's devices.
+    let (st, b) = ed.post("/api/me/push/test", json!({})).await;
+    assert_eq!((st, b["sent"].as_i64()), (StatusCode::OK, Some(1)));
+    assert_eq!(pushed(&rec, "test").await.0, ed_sub);
+
+    // A long reply (threshold 0 here) finishing notifies whoever prompted.
+    let (st, b) = ed
+        .post(
+            "/api/sessions",
+            json!({"workspace": "team", "project_id": l.project_id, "prompt": "hello"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let sid = b["session_id"].as_str().unwrap().to_owned();
+    let (id, p) = pushed(&rec, &format!("reply-{sid}")).await;
+    assert_eq!(
+        (id, p["title"].as_str(), p["url"].as_str()),
+        (
+            ed_sub,
+            Some("Claude finished"),
+            Some(format!("/s/{sid}").as_str())
+        )
+    );
+    assert!(
+        p["body"].as_str().unwrap().starts_with("proj · after"),
+        "{p}"
+    );
+
+    // A permission prompt nobody answered: tool and project only, no command.
+    let (st, b) = ed
+        .post(
+            &format!("/api/sessions/{sid}/messages"),
+            json!({"text": "ask-permission"}),
+        )
+        .await;
+    assert!(st.is_success(), "{b}");
+    let (_, p) = pushed(&rec, &format!("perm-{sid}")).await;
+    assert_eq!(p["body"], "Allow Bash? · proj");
+    assert!(!p.to_string().contains("rm x"));
+
+    // Tasks: one notice for the task, none for its (quiet) turn.
+    let (st, t) = ed
+        .post(
+            "/api/workspaces/team/tasks",
+            json!({"project_id": l.project_id, "prompt": "Write the docs"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{t}");
+    let task_id = t["id"].as_i64().unwrap();
+    tasks::tick(&e.state).await.unwrap();
+    let t = wait_task(&mut ed, task_id, |t| t["status"] == "succeeded").await;
+    let (_, p) = pushed(&rec, &format!("task-{task_id}")).await;
+    assert_eq!(p["title"], "Task finished");
+    assert_eq!(p["body"], format!("#{task_id} Write the docs · proj"));
+    let task_sid = t["session_id"].as_str().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!tags(&rec).contains(&format!("reply-{task_sid}")));
+    assert!(
+        rec.lock().unwrap().iter().all(|(id, _)| *id == ed_sub),
+        "olga heard nothing"
+    );
+
+    // Preferences turn kinds off.
+    let (st, b) = ed
+        .send(
+            Method::PUT,
+            "/api/me/push/prefs",
+            json!({"tasks": false, "permissions": true, "replies": true}),
+        )
+        .await;
+    assert_eq!((st, b["tasks"].as_bool()), (StatusCode::OK, Some(false)));
+    let (_, t) = ed
+        .post(
+            "/api/workspaces/team/tasks",
+            json!({"project_id": l.project_id, "prompt": "Again"}),
+        )
+        .await;
+    let quiet_id = t["id"].as_i64().unwrap();
+    tasks::tick(&e.state).await.unwrap();
+    wait_task(&mut ed, quiet_id, |t| t["status"] == "succeeded").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!tags(&rec).contains(&format!("task-{quiet_id}")));
+
+    // Removing a device; signing out drops that browser's subscription.
+    assert_eq!(
+        other
+            .send(
+                Method::DELETE,
+                &format!("/api/me/push/devices/{ed_sub}"),
+                json!({})
+            )
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (st, _) = other.post("/api/auth/logout", json!({})).await;
+    assert!(st.is_success());
+    assert!(
+        s.user_push_subscriptions(other_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let (st, _) = ed
+        .post(
+            "/api/me/push/unsubscribe",
+            json!({"endpoint": "https://push.test/ed"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    assert!(s.user_push_subscriptions(ed_id).await.unwrap().is_empty());
 }
