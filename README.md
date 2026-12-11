@@ -31,6 +31,7 @@ Official tools cover parts of this: Claude Desktop can connect to a remote machi
 - 🧾 **Files & diffs:** browse project files and review changes in a side-by-side diff.
 - ⏱️ **Background tasks:** queue a prompt, run it in its own git worktree, get notified when it's done.
 - 📊 **Usage:** cost and tokens per user, workspace and project.
+- 📱 **Phone-ready:** install it as an app and get push notifications when a task ends, Claude needs your answer, or a long reply finishes.
 
 ## How it works
 
@@ -63,7 +64,7 @@ To use it from anywhere, put it behind Cloudflare Tunnel with `ACCESS_MODE=publi
 
 ## Documentation
 
-- [docs/DEPLOY.md](docs/DEPLOY.md): plain `docker compose`, Komodo, Cloudflare Tunnel and Access, security checklist, backups, Claude's environment in the container.
+- [docs/DEPLOY.md](docs/DEPLOY.md): plain `docker compose`, Komodo, Cloudflare Tunnel and Access, security checklist, backups, Claude's environment in the container, push notifications.
 - [docs/CONFIGURATION.md](docs/CONFIGURATION.md): every setting.
 - [SECURITY.md](SECURITY.md): trust model and how to report a vulnerability.
 - [docs/DESIGN.md](docs/DESIGN.md): architecture and decisions.

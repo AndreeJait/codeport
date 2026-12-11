@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { BarChart3, Boxes, FolderTree, LayoutDashboard, LogOut, Menu, ScrollText, Settings, ShieldCheck, UserRound, Users, X } from "lucide-react";
 import { TaskNotifier } from "@/components/tasks/notifications";
+import { PushSync } from "./push-sync";
 import { useSession } from "./session";
 import { cn } from "@/lib/utils";
 
@@ -44,6 +45,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex min-h-svh flex-col md:flex-row">
       <TaskNotifier userId={me.id} />
+      <PushSync userId={me.id} />
       <aside
         className="flex shrink-0 flex-col gap-5 border-b bg-sidebar p-3 md:sticky md:top-0 md:h-svh md:w-60 md:overflow-y-auto md:border-r md:border-b-0"
         onClick={closeOnLink}

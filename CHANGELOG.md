@@ -4,6 +4,10 @@ All notable changes to Codeport are listed here. The format follows [Keep a Chan
 
 ## [Unreleased]
 
+### Added
+- Push notifications (Web Push with VAPID, RFC 8291 encryption) when a task ends, Claude waits for a permission answer, or a long reply finishes. Per-device opt-in and per-user event choices in Account → Notifications; payloads carry no prompts or output.
+- Installable app (web app manifest, icons, service worker); iPhone and iPad get push from the home-screen app.
+
 ## [0.1.0] - 2026-12-11
 
 First release.

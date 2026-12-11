@@ -66,6 +66,11 @@ See [DEPLOY.md §9](DEPLOY.md#9-claudes-environment-in-the-container).
 |---|---|---|
 | `CODEPORT_BACKUP_INTERVAL_HOURS` | `24` | Hours between database backups; `0` turns them off. See [DEPLOY.md §7](DEPLOY.md#7-backups-and-restore). |
 | `CODEPORT_BACKUP_KEEP` | `7` | Backups kept in `data/backups`. |
+| `CODEPORT_PUSH` | `on` | Push notifications. `off` hides them in Account. See [DEPLOY.md §10](DEPLOY.md#10-push-notifications-and-the-app). |
+| `CODEPORT_PUSH_SUBJECT` | `PUBLIC_URL` if HTTPS, else `mailto:codeport@localhost` | Contact sent to push services (`mailto:` or `https://`). |
+| `CODEPORT_PUSH_HOSTS` | (empty) | Extra push service hosts to allow, comma-separated. Google, Mozilla, Apple and Microsoft are built in. |
+| `CODEPORT_PUSH_REPLY_AFTER_SECS` | `60` | Notify about a finished reply only if it took at least this long; `0` = every reply. |
+| `CODEPORT_PUSH_PERMISSION_AFTER_SECS` | `20` | Notify about a permission prompt still unanswered after this long; `0` = at once. |
 | `RUST_LOG` | `info` | Daemon log level, e.g. `debug` or `info,codeport_daemon=debug`. |
 | `CODEPORT_IMAGE_PREFIX` / `CODEPORT_TAG` | `codeport` / `latest` | Image names: local builds, or `ghcr.io/<owner>/codeport` with a release tag. |
 
