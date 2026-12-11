@@ -108,6 +108,16 @@ pub struct Config {
     /// Push a permission prompt still unanswered after this long
     /// (`CODEPORT_PUSH_PERMISSION_AFTER_SECS`, default 20; 0 = at once).
     pub push_permission_after_secs: i64,
+    /// Who may open web terminals (`CODEPORT_TERMINAL`: `off`, `admins`
+    /// (default) or `editors`).
+    pub terminal: crate::terminal::Policy,
+    /// Most terminals open at once (`CODEPORT_MAX_TERMINALS`, default 8).
+    pub max_terminals: i64,
+    /// End a terminal nobody has open for this long
+    /// (`CODEPORT_TERMINAL_IDLE_MINUTES`, default 60; 0 = never).
+    pub terminal_idle_minutes: i64,
+    /// The shell a terminal runs (`CODEPORT_TERMINAL_SHELL`, default `/bin/bash`).
+    pub terminal_shell: PathBuf,
 }
 
 impl fmt::Debug for Config {
@@ -344,6 +354,24 @@ impl Config {
                 get("CODEPORT_PUSH_PERMISSION_AFTER_SECS"),
                 20,
             )?,
+            terminal: {
+                let raw = get("CODEPORT_TERMINAL");
+                crate::terminal::Policy::parse(raw.as_deref()).ok_or_else(|| {
+                    err(
+                        "CODEPORT_TERMINAL",
+                        raw.unwrap_or_default(),
+                        "expected `off`, `admins` or `editors`",
+                    )
+                })?
+            },
+            max_terminals: positive("CODEPORT_MAX_TERMINALS", get("CODEPORT_MAX_TERMINALS"), 8)?,
+            terminal_idle_minutes: zero_or_positive(
+                "CODEPORT_TERMINAL_IDLE_MINUTES",
+                get("CODEPORT_TERMINAL_IDLE_MINUTES"),
+                60,
+            )?,
+            terminal_shell: get("CODEPORT_TERMINAL_SHELL")
+                .map_or_else(|| PathBuf::from("/bin/bash"), PathBuf::from),
         })
     }
 

@@ -101,6 +101,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     state.live.clone().spawn_reaper();
     codeport_daemon::tasks::spawn(state.clone());
     codeport_daemon::automation::spawn(state.clone());
+    codeport_daemon::routes::terminal::spawn(state.clone());
     if let Some(indexer) = state.indexer.clone() {
         let every = std::time::Duration::from_secs(config.index_interval_secs.unsigned_abs());
         indexer.spawn(every);
@@ -120,6 +121,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     .await?;
 
     state_for_shutdown.live.stop_all();
+    state_for_shutdown.terminals.stop_all();
     store.close().await;
     tracing::info!("codeport daemon stopped");
     Ok(())

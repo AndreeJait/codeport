@@ -16,6 +16,7 @@ pub mod routes;
 pub mod session;
 pub mod state;
 pub mod tasks;
+pub mod terminal;
 
 pub use state::{AppState, LimitConfig};
 

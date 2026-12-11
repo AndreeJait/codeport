@@ -60,6 +60,17 @@ See [DEPLOY.md §9](DEPLOY.md#9-claudes-environment-in-the-container).
 | `DOCKER_CLI` | `false` | **build** Docker CLI in the image; set by `compose.docker.yml`. |
 | `CODEPORT_DAEMON_MEMORY` / `CODEPORT_DAEMON_CPUS` | `0` (no limit) | Memory (e.g. `4g`) and CPU limits for the daemon and everything Claude runs. |
 
+## Web terminal
+
+See [DEPLOY.md §12](DEPLOY.md#12-web-terminal).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CODEPORT_TERMINAL` | `admins` | Who may open terminals: `off`, `admins`, or `editors` (editors and owners of the workspace, and admins). |
+| `CODEPORT_MAX_TERMINALS` | `8` | Most terminals open at once on the server (4 per person). |
+| `CODEPORT_TERMINAL_IDLE_MINUTES` | `60` | End a terminal that no browser has had open for this long. `0` keeps it until it exits or is closed. |
+| `CODEPORT_TERMINAL_SHELL` | `/bin/bash` | The shell a terminal runs. |
+
 ## Data and operations
 
 | Variable | Default | Meaning |

@@ -314,6 +314,12 @@ pub fn build_launch(ws: &Workspace, session_id: String, resume: bool, r: &Resolv
 
 /// Start a process, respecting the workspace's concurrency cap.
 fn start(state: &AppState, ws: &Workspace, spec: StartSpec) -> ApiResult<Arc<LiveSession>> {
+    if state.terminals.holds_session(&spec.launch.session_id) {
+        return Err(ApiError::conflict(
+            "session_in_terminal",
+            "This session is open in a terminal. Close the terminal first.",
+        ));
+    }
     if let Some(cap) = ws.max_concurrent.filter(|c| *c > 0) {
         let running = state.live.count_in_workspace(ws.id);
         if i64::try_from(running).unwrap_or(i64::MAX) >= cap {

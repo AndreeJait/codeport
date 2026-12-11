@@ -93,6 +93,8 @@ pub struct AppState {
     pub tasks: Arc<crate::tasks::TaskQueue>,
     /// Web Push notifications (inert until `push::start`).
     pub push: Arc<crate::push::Push>,
+    /// Open web terminals.
+    pub terminals: Arc<crate::terminal::TerminalManager>,
 }
 
 impl AppState {
@@ -142,9 +144,19 @@ impl AppState {
                 })
             }),
         );
+        let terminals = Arc::new(crate::terminal::TerminalManager::new(
+            crate::terminal::TerminalConfig {
+                max_total: usize::try_from(config.max_terminals).unwrap_or(8),
+                detached_timeout: (config.terminal_idle_minutes > 0).then(|| {
+                    std::time::Duration::from_secs(config.terminal_idle_minutes.unsigned_abs() * 60)
+                }),
+                ..crate::terminal::TerminalConfig::default()
+            },
+        ));
         Self {
             live,
             push,
+            terminals,
             tasks: Arc::default(),
             indexer,
             store,

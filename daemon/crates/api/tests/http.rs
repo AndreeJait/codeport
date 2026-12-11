@@ -2606,3 +2606,350 @@ async fn webhooks_queue_tasks_and_call_back() {
         (StatusCode::FORBIDDEN, Some("webhook_disabled"))
     );
 }
+
+/// Output of a terminal's SSE frames, decoded.
+fn term_text(frames: &[Frame]) -> String {
+    use base64::Engine;
+    frames
+        .iter()
+        .filter(|f| f.0 == "out")
+        .map(|f| {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(f.2["d"].as_str().unwrap())
+                .unwrap();
+            String::from_utf8_lossy(&bytes).into_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn web_terminals() {
+    let bin = tempfile::tempdir().unwrap();
+    let fake_claude = bin.path().join("claude");
+    std::fs::write(
+        &fake_claude,
+        "#!/bin/sh\necho \"claude-args: $*\"\nsleep 30\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        &fake_claude,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let claude_bin = fake_claude.to_str().unwrap().to_owned();
+    let l = live_env_with(&[
+        ("CODEPORT_TERMINAL_SHELL", "/bin/sh"),
+        ("CODEPORT_CLAUDE_BIN", &claude_bin),
+    ])
+    .await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut admin, _) = e.signed_in("ada", true).await;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    let base = format!("/api/workspaces/team/projects/{}/terminals", l.project_id);
+
+    // Default policy: admins only.
+    let (st, b) = ed.get(&base).await;
+    assert_eq!(
+        (st, b["allowed"].as_bool()),
+        (StatusCode::OK, Some(false)),
+        "{b}"
+    );
+    let (st, b) = ed.post(&base, json!({})).await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("terminal_admins_only"))
+    );
+    assert_eq!(
+        admin.post(&base, json!({"rows": 0})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A shell in the project folder: input in, output out.
+    let (st, t) = admin.post(&base, json!({"cols": 80, "rows": 24})).await;
+    assert_eq!(st, StatusCode::CREATED, "{t}");
+    let id = t["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (t["kind"].as_str(), t["alive"].as_bool()),
+        (Some("shell"), Some(true))
+    );
+    let input = format!("/api/terminals/{id}/input");
+    assert_eq!(
+        admin
+            .post(&input, json!({"data": "echo \"hi-$((40+2))\"; pwd\n"}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let cookie = admin.cookie.clone().unwrap();
+    let events = format!("/api/terminals/{id}/events");
+    let (st, frames) = sse(&e.router, &cookie, &events, None, |f| {
+        term_text(f).contains("hi-42")
+            && term_text(f).contains(l.project.path().file_name().unwrap().to_str().unwrap())
+    })
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        frames[0].0, "reset",
+        "a fresh attach clears the screen first"
+    );
+    let last = frames.iter().rev().find_map(|f| f.1.clone()).unwrap();
+
+    // Reconnecting from the last offset replays nothing old.
+    assert_eq!(
+        admin.post(&input, json!({"data": "echo second\n"})).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, again) = sse(&e.router, &cookie, &events, Some(&last), |f| {
+        term_text(f).contains("second\r\n")
+    })
+    .await;
+    assert!(again.iter().all(|f| f.0 != "reset"));
+    assert!(
+        !term_text(&again).contains("hi-42"),
+        "{}",
+        term_text(&again)
+    );
+    assert_eq!(
+        admin
+            .post(
+                &format!("/api/terminals/{id}/resize"),
+                json!({"cols": 120, "rows": 40})
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    // Input can carry the typing screen's size; the shell sees it.
+    assert_eq!(
+        admin
+            .post(
+                &input,
+                json!({"data": "stty size\n", "cols": 77, "rows": 33})
+            )
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, sized) = sse(&e.router, &cookie, &events, Some(&last), |f| {
+        term_text(f).contains("33 77")
+    })
+    .await;
+    assert!(term_text(&sized).contains("33 77"));
+    assert_eq!(
+        admin
+            .post(&input, json!({"data": "x", "cols": 0, "rows": 33}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Owner-only, even for other admins.
+    let (mut admin2, _) = e.signed_in("adam", true).await;
+    assert_eq!(admin2.get(&events).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        admin2.post(&input, json!({"data": "x"})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        admin2
+            .send(Method::DELETE, &format!("/api/terminals/{id}"), json!({}))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, mine) = admin.get("/api/terminals").await;
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    let (_, theirs) = admin2.get("/api/terminals").await;
+    assert_eq!(theirs.as_array().unwrap().len(), 0);
+
+    // Exit: the stream reports it and input is refused.
+    admin.post(&input, json!({"data": "exit 3\n"})).await;
+    let (_, done) = sse(&e.router, &cookie, &events, Some(&last), |f| {
+        f.iter().any(|f| f.0 == "exit")
+    })
+    .await;
+    assert_eq!(done.last().unwrap().2["code"], 3);
+    assert_eq!(
+        admin.post(&input, json!({"data": "x"})).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        admin
+            .send(Method::DELETE, &format!("/api/terminals/{id}"), json!({}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(admin.get(&events).await.0, StatusCode::NOT_FOUND);
+
+    // An interactive Claude gets the workspace's permission mode and rules.
+    let (st, c) = admin.post(&base, json!({"kind": "claude"})).await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    let cid = c["id"].as_str().unwrap();
+    let (_, out) = sse(
+        &e.router,
+        &cookie,
+        &format!("/api/terminals/{cid}/events"),
+        None,
+        |f| term_text(f).contains("claude-args"),
+    )
+    .await;
+    let text = term_text(&out);
+    assert!(text.contains("--permission-mode acceptEdits"), "{text}");
+    assert!(text.contains("--settings"), "{text}");
+
+    // Resuming: refused while Codeport runs the session ...
+    let (st, b) = admin
+        .post(
+            "/api/sessions",
+            json!({"workspace": "team", "project_id": l.project_id, "prompt": "hello"}),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{b}");
+    let sid = b["session_id"].as_str().unwrap().to_owned();
+    until(&e.router, &cookie, &sid, |st| st["busy"] == false).await;
+    let (st, b) = admin
+        .post(&base, json!({"kind": "claude", "session_id": sid}))
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("session_live"))
+    );
+    assert_eq!(
+        admin
+            .post(&base, json!({"kind": "shell", "session_id": sid}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    // ... and Codeport won't start it while a terminal holds it.
+    assert_eq!(
+        admin
+            .post(&format!("/api/sessions/{sid}/stop"), json!({}))
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    for _ in 0..250 {
+        if e.state.live.get(&sid).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let slug = l.claude.path().join("projects/x");
+    std::fs::create_dir_all(&slug).unwrap();
+    let cwd = std::fs::canonicalize(l.project.path()).unwrap();
+    let rec = json!({"type": "user", "uuid": "u-1", "parentUuid": null, "sessionId": sid,
+        "cwd": cwd, "timestamp": "2026-12-01T10:00:00Z", "message": {"role": "user", "content": "hello"}});
+    std::fs::write(slug.join(format!("{sid}.jsonl")), rec.to_string()).unwrap();
+    e.state.indexer.as_ref().unwrap().scan().await.unwrap();
+    let (st, r) = admin
+        .post(&base, json!({"kind": "claude", "session_id": sid}))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{r}");
+    assert_eq!(r["resume"].as_str(), Some(sid.as_str()));
+    let rid = r["id"].as_str().unwrap().to_owned();
+    let (_, out) = sse(
+        &e.router,
+        &cookie,
+        &format!("/api/terminals/{rid}/events"),
+        None,
+        |f| term_text(f).contains("claude-args"),
+    )
+    .await;
+    assert!(
+        term_text(&out).contains(&format!("--resume {sid}")),
+        "{}",
+        term_text(&out)
+    );
+    let (st, b) = admin
+        .post(&base, json!({"kind": "claude", "session_id": sid}))
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("session_in_terminal"))
+    );
+    let (st, b) = admin
+        .post(
+            &format!("/api/sessions/{sid}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::CONFLICT, Some("session_in_terminal")),
+        "{b}"
+    );
+    // Closing the terminal frees the session again.
+    admin
+        .send(Method::DELETE, &format!("/api/terminals/{rid}"), json!({}))
+        .await;
+    assert!(!e.state.terminals.holds_session(&sid));
+
+    // Audit trail.
+    let actions: Vec<String> = s
+        .list_audit(&codeport_store::AuditQuery {
+            before_id: None,
+            user_id: None,
+            action: Some("terminal"),
+            limit: 50,
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|a| a.action)
+        .collect();
+    assert!(actions.iter().any(|a| a == "terminal.open"));
+    assert!(actions.iter().any(|a| a == "terminal.close"));
+    e.state.terminals.stop_all();
+}
+
+#[tokio::test]
+async fn web_terminal_policies() {
+    use codeport_daemon::routes::terminal::still_allowed;
+    let l = live_env_with(&[
+        ("CODEPORT_TERMINAL", "editors"),
+        ("CODEPORT_TERMINAL_SHELL", "/bin/sh"),
+    ])
+    .await;
+    let e = &l.e;
+    let s = &e.state.store;
+    let (mut ed, ed_id) = e.signed_in("eddie", false).await;
+    let (mut viewer, viewer_id) = e.signed_in("vera", false).await;
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    s.set_member(l.ws_id, viewer_id, Role::Viewer)
+        .await
+        .unwrap();
+    let base = format!("/api/workspaces/team/projects/{}/terminals", l.project_id);
+
+    assert_eq!(viewer.post(&base, json!({})).await.0, StatusCode::FORBIDDEN);
+    let (st, t) = ed.post(&base, json!({})).await;
+    assert_eq!(st, StatusCode::CREATED, "{t}");
+    let term = e.state.terminals.get(t["id"].as_str().unwrap()).unwrap();
+    assert!(still_allowed(&e.state, &term).await.unwrap());
+
+    // Losing the editor role ends access (the sweep then closes it).
+    s.set_member(l.ws_id, ed_id, Role::Viewer).await.unwrap();
+    assert!(!still_allowed(&e.state, &term).await.unwrap());
+    s.set_member(l.ws_id, ed_id, Role::Editor).await.unwrap();
+    assert!(still_allowed(&e.state, &term).await.unwrap());
+    s.unassign_project(l.ws_id, l.project_id).await.unwrap();
+    assert!(!still_allowed(&e.state, &term).await.unwrap());
+    e.state.terminals.stop_all();
+
+    // Turned off: nobody, admins included.
+    let off = live_env_with(&[("CODEPORT_TERMINAL", "off")]).await;
+    let (mut admin, _) = off.e.signed_in("ada", true).await;
+    let (st, b) = admin
+        .post(
+            &format!("/api/workspaces/team/projects/{}/terminals", off.project_id),
+            json!({}),
+        )
+        .await;
+    assert_eq!(
+        (st, b["error"].as_str()),
+        (StatusCode::FORBIDDEN, Some("terminal_disabled"))
+    );
+}
